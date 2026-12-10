@@ -13,6 +13,8 @@ class BaseSite:
     name = "not a site"
     url = ""
     language = Language.ENGLISH
+    # Extension for cached chapter files: "" for plain text, ".cbz" for comic archives.
+    chapter_suffix = ""
 
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self.session_factory = session_factory

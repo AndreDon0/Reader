@@ -11,14 +11,22 @@ from config import FILES_PATH
 from database import SessionLocal
 from models import Book, Chapter
 from sites.novgo import Novgo
+from sites.pigmh import Pigmh
 
 logger = logging.getLogger(__name__)
 LEGACY_CACHE = Path(__file__).resolve().parents[1] / "data"
 CHAPTER_LOCK = 0x524452
 
+DOWNLOADERS = {
+    "novgo.net": Novgo,
+    "www.novgo.net": Novgo,
+    "www.pigmh.com": Pigmh,
+    "m.pigmh.com": Pigmh,
+}
+
 
 def can_download(site):
-    return urlsplit(site.url).hostname in {"novgo.net", "www.novgo.net"}
+    return urlsplit(site.url).hostname in DOWNLOADERS
 
 
 def chapter_location(chapter, site_id):
@@ -49,18 +57,19 @@ def cached_file(chapter, site_id):
 def cache_chapter(session, chapter, site):
     if path := cached_file(chapter, site.id_site):
         return path
-    if not can_download(site):
+    downloader = DOWNLOADERS.get(urlsplit(site.url).hostname)
+    if downloader is None:
         return None
     session.execute(select(func.pg_advisory_xact_lock(CHAPTER_LOCK, chapter.id_chapter)))
     session.refresh(chapter, ["file_path", "name"])
     if path := cached_file(chapter, site.id_site):
         return path
-    relative = chapter_location(chapter, site.id_site)
+    relative = chapter_location(chapter, site.id_site).with_suffix(downloader.chapter_suffix)
     root = FILES_PATH.resolve()
     path = (root / relative).resolve()
     if not path.is_relative_to(root):
         raise ValueError("Chapter cache path is outside the storage directory")
-    if name := Novgo.download_chapter(chapter.url, path):
+    if name := downloader.download_chapter(chapter.url, path):
         chapter.name = name
     chapter.file_path = str(relative)
     return path
