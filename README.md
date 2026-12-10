@@ -4,6 +4,11 @@ It include site what download from other sites their new releases and display it
 
 Also it provide dictionary and helpfull AI assistant.
 
+## Services
+
+Both services run from /home/andredon/Reader as user andredon and are enabled on boot:
+- reader_site.service — the web app: fastapi run main.py --host 0.0.0.0 --port 8000
+- reader_update_new.service — the release updater: update_new.py (spawns xray for the VPN pool)
 
 ## Useful commands
 
@@ -17,8 +22,9 @@ uv run fastapi dev main.py --host 0.0.0.0 --port 8000
 ```
 
 ```
-sudo systemctl enable --now process_novgo.service
-sudo systemctl disable --now process_novgo.service
+sudo systemctl enable --now reader_site.service reader_update_new.service
+sudo systemctl disable --now reader_site.service reader_update_new.service
+journalctl -u reader_site.service -f
 journalctl -u reader_update_new.service -f
 ```
 
