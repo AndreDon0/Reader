@@ -142,6 +142,11 @@ class Book(Base):
     bookmarked: Mapped[int | None] = mapped_column()
     chapters_count: Mapped[int] = mapped_column()
     published_on: Mapped[date | None] = mapped_column(Date)
+    last_changed: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
     download_new: Mapped[bool] = mapped_column(default=False, server_default=false()) # Newd to download new chapters if then are present
 
     status: Mapped[BookStatus] = mapped_column(
@@ -156,6 +161,7 @@ class Book(Base):
 
     url: Mapped[str] = mapped_column(unique=True)
     cover_url: Mapped[str] = mapped_column()
+    cover_path: Mapped[str | None] = mapped_column(String(100), unique=True)
 
     id_site: Mapped[int] = mapped_column(ForeignKey("site.id_site", ondelete="CASCADE"))
     site: Mapped["Site"] = relationship(back_populates="books")
@@ -332,3 +338,10 @@ Index("ix_book_tag_tag_book", book_tag.c.id_tag, book_tag.c.id_book)
 Index("ix_followed_book", Followed.id_book)
 Index("ix_read_chapter_chapter", ReadChapter.id_chapter)
 Index("ix_read_user_time", ReadChapter.id_user, ReadChapter.read_at)
+
+Index(
+    "ix_chapter_book_latest_release",
+    Chapter.id_book,
+    func.coalesce(Chapter.published_on, Chapter.discovered_at).desc(),
+    Chapter.number.desc(),
+)

@@ -64,9 +64,13 @@ class Novgo(BaseSite):
         cover_url = check_none(urljoin(book_url, soup.select_one(".m-imgtxt .pic img")["src"]), "cover_url", level=logging.ERROR)
         description = check_none(soup.select_one("#novel-summary-inner").get_text("\n", strip=True), "description", level=logging.ERROR)
 
-        info = soup.select(".m-imgtxt .txt > .item > .right")
-
-        nickname = check_none(info[0].select_one("a").get_text(strip=True), "nickname", level=logging.ERROR)
+        nickname = soup.select_one(
+                ".m-imgtxt .txt > .item:has(.glyphicon-user) > .right a"
+        )
+        if nickname is None:
+            nickname = "No author"
+        else:
+            nickname = nickname.get_text(strip=True)
         author = get_or_create(
             session,
             Author,
@@ -77,11 +81,14 @@ class Novgo(BaseSite):
             get_or_create(session, Tag, name=name)
             for name in set(
                 link.get_text(strip=True)
-                for link in info[1].select("a")
-            )
+                for link in soup.select(
+                    ".m-imgtxt .txt > .item:has(.glyphicon-th-list) > .right a"
+            ))
         ]
 
-        status = status_map.get(info[3].get_text(strip=True).lower())
+        status = status_map.get(soup.select_one(
+                ".m-imgtxt .txt > .item:has(.glyphicon-time) > .right a"
+        ).get_text(strip=True).lower())
 
         rating = rated = None
         stars = soup.select_one(".vote.vote-summary").get_text(" ", strip=True)
@@ -109,7 +116,6 @@ class Novgo(BaseSite):
             },
             url=book_url,
         )
-        book.chapters_count = chapters_count
 
         saved = session.execute(
             select(Chapter.number, Chapter.url)

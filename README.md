@@ -21,3 +21,9 @@ sudo systemctl enable --now process_novgo.service
 sudo systemctl disable --now process_novgo.service
 journalctl -u reader_update_new.service -f
 ```
+
+## To do
+- Change 'next' button on last chapter page to 'last chapter, return to book' button
+- Make top and bottom for chapters jeneric, so they would stuck to screen and go away only after scrolling
+- Add cover_path and indexes, so loading won't take so long
+- Change last update date to '1 min', '1 hour'... instead of 17 Nov 2026
