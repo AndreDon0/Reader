@@ -9,8 +9,8 @@
     <section class="grid grid-cols-[112px_minmax(0,1fr)] items-start gap-x-4 gap-y-5 sm:grid-cols-[200px_minmax(0,1fr)] sm:gap-x-8">
         <div class="relative grid aspect-[4/5] place-items-center overflow-hidden rounded-2xl bg-teal-100 text-teal-700 ring-1 ring-inset ring-black/10">
             {{ icon("book", 38) }}
-            {% if book.cover_url %}
-                <img src="{{ book.cover_url }}" alt="" referrerpolicy="no-referrer" onerror="this.remove()" class="absolute inset-0 size-full object-cover">
+            {% if book.cover_url or book.cover_path %}
+                <img src="/covers/{{ book.id_book }}" alt="" onerror="this.remove()" class="absolute inset-0 size-full object-cover">
             {% endif %}
         </div>
         <div class="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">

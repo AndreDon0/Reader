@@ -1,51 +1,29 @@
 {% extends "base.html" %}
-{% from "icons.html" import icon %}
+{% from "chapter_nav.html" import chapter_nav %}
 {% block title %}{{ chapter.name or 'Chapter ' ~ chapter.number }} · {{ book.title }} · Reader{% endblock %}
 {% block content %}
 {% set chapter_base = '/books/' ~ book.id_book ~ '/chapters/' %}
-{% set control = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-[#d9e6e0] bg-white px-3 py-2 text-sm font-semibold text-teal-800 hover:bg-teal-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700' %}
 <div class="mx-auto max-w-5xl">
     <nav aria-label="Breadcrumb" class="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm leading-6 text-[#4d6661]">
         <a href="/catalog?site={{ site.id_site }}" class="font-semibold text-teal-800 hover:underline">{{ site.name }}</a><span aria-hidden="true">/</span>
         <a href="/books/{{ book.id_book }}" class="font-semibold wrap-break-word text-teal-800 hover:underline">{{ book.title }}</a><span aria-hidden="true">/</span>
         <h1 aria-current="page" class="font-semibold wrap-break-word text-[#102927]">{{ chapter.name or 'Chapter ' ~ chapter.number }}</h1>
     </nav>
-
-    <article id="chapter-content" class="mx-auto mt-5 max-w-3xl overflow-hidden rounded-2xl border border-[#d9e6e0] bg-white">
-        {% if content %}
-            <div class="px-5 py-7 text-[17px] leading-[1.85] whitespace-pre-wrap wrap-break-word sm:px-10">{{ content }}</div>
-        {% elif page_count %}
-            {% for page in range(1, page_count + 1) %}
-                <img src="{{ chapter_base }}{{ chapter.id_chapter }}/pages/{{ page }}" alt="Page {{ page }}" {% if not loop.first %}loading="lazy"{% endif %} decoding="async" class="mx-auto block aspect-[auto_2/3] h-auto w-full">
-            {% endfor %}
-        {% else %}
-            <div class="p-6 text-sm text-[#4d6661]">Chapter content is unavailable. <a href="{{ chapter_base }}{{ chapter.id_chapter }}" class="font-semibold text-teal-800 underline">Try again</a></div>
-        {% endif %}
-    </article>
-
-    <nav aria-label="Chapter navigation" class="mt-5 flex items-center justify-center gap-2 sm:gap-3">
-        {% if previous %}
-            <a href="{{ chapter_base }}{{ previous.id_chapter }}" rel="prev" aria-label="Previous chapter" class="{{ control }}">{{ icon("previous", 18) }}</a>
-        {% else %}
-            <span aria-disabled="true" aria-label="Previous chapter" class="grid size-10 place-items-center rounded-lg border border-[#d9e6e0] text-[#4d6661] opacity-45">{{ icon("previous", 18) }}</span>
-        {% endif %}
-        <details data-popup class="relative">
-            <summary class="{{ control }} cursor-pointer list-none [&::-webkit-details-marker]:hidden">{{ icon("contents", 18) }} Chapters</summary>
-            <ul class="absolute bottom-full left-1/2 z-20 mb-2 max-h-72 w-72 max-w-[85vw] -translate-x-1/2 overflow-y-auto rounded-xl border border-[#d9e6e0] bg-white p-1.5 shadow-lg">
-                {% for entry in chapters %}
-                    <li>
-                        <a href="{{ chapter_base }}{{ entry.id_chapter }}" {% if entry.id_chapter == chapter.id_chapter %}aria-current="page"{% endif %}
-                           class="block rounded-lg px-3 py-2 text-sm wrap-break-word hover:bg-teal-50 focus-visible:outline-2 focus-visible:outline-teal-700 aria-[current=page]:bg-teal-100 aria-[current=page]:font-semibold">{{ entry.name or 'Chapter ' ~ entry.number }}</a>
-                    </li>
+    <div class="mt-5">
+        {{ chapter_nav(book, chapter, previous, following, chapters, "top") }}
+        <article id="chapter-content" class="mx-auto mt-4 max-w-3xl overflow-hidden rounded-2xl border border-[#d9e6e0] bg-white">
+            {% if content %}
+                <div class="px-5 py-7 text-[17px] leading-[1.85] whitespace-pre-wrap wrap-break-word sm:px-10">{{ content }}</div>
+            {% elif page_count %}
+                {% for page in range(1, page_count + 1) %}
+                    <img src="{{ chapter_base }}{{ chapter.id_chapter }}/pages/{{ page }}" alt="Page {{ page }}" {% if not loop.first %}loading="lazy"{% endif %} decoding="async" class="mx-auto block h-auto w-full">
                 {% endfor %}
-            </ul>
-        </details>
-        {% if following %}
-            <a href="{{ chapter_base }}{{ following.id_chapter }}" rel="next" aria-label="Next chapter" class="{{ control }}">{{ icon("next", 18) }}</a>
-        {% else %}
-            <span aria-disabled="true" aria-label="Next chapter" class="grid size-10 place-items-center rounded-lg border border-[#d9e6e0] text-[#4d6661] opacity-45">{{ icon("next", 18) }}</span>
-        {% endif %}
-    </nav>
+            {% else %}
+                <div class="p-6 text-sm text-[#4d6661]">Chapter content is unavailable. <a href="{{ chapter_base }}{{ chapter.id_chapter }}" class="font-semibold text-teal-800 underline">Try again</a></div>
+            {% endif %}
+        </article>
+        {{ chapter_nav(book, chapter, previous, following, chapters, "bottom", page_count) }}
+    </div>
 </div>
 {% endblock %}
 {% block scripts %}
@@ -126,6 +104,25 @@
     document.addEventListener("visibilitychange", () => {
         if (document.hidden) savePosition();
     });
+</script>
+{% endif %}
+{% if page_count %}
+<script>
+    const indicator = document.querySelector("[data-page-indicator]");
+    const pages = [...document.querySelectorAll("#chapter-content img")];
+    if (indicator && pages.length) {
+        const updateIndicator = () => {
+            const line = window.innerHeight / 2;
+            let current = 0;
+            for (let index = 0; index < pages.length; index++) {
+                if (pages[index].getBoundingClientRect().top <= line) current = index;
+                else break;
+            }
+            indicator.textContent = `${current + 1} / ${pages.length}`;
+        };
+        updateIndicator();
+        window.addEventListener("scroll", updateIndicator, {passive: true});
+    }
 </script>
 {% endif %}
 {% endblock %}

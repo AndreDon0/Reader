@@ -14,8 +14,8 @@
             <div class="relative">
                 <a href="/books/{{ book.id_book }}" aria-label="{{ book.title }}" class="relative grid {{ 'aspect-[180/232]' if dark else 'aspect-[195/246]' if compact else 'aspect-[302/356]' }} place-items-center overflow-hidden rounded-[10px] bg-teal-100 text-teal-700 ring-1 ring-inset ring-black/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600">
                     {{ icon("book", 38) }}
-                    {% if book.cover_url %}
-                        <img src="{{ book.cover_url }}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"
+                    {% if book.cover_url or book.cover_path %}
+                        <img src="/covers/{{ book.id_book }}" alt="" loading="lazy" decoding="async" onerror="this.remove()"
                              class="absolute inset-0 h-full w-full object-cover">
                     {% endif %}
                 </a>
@@ -29,20 +29,20 @@
                 {% if releases %}
                     {% set release_date = entry[4]|read_date %}
                     <span class="font-semibold text-teal-700">Chapter {{ entry[3] }}</span>
-                    <time datetime="{{ entry[4].isoformat() }}" title="Released {{ release_date }}" class="text-[#4d6661]">{{ release_date }}</time>
+                    <time datetime="{{ entry[4].isoformat() }}" title="Released {{ release_date }}" class="text-[#4d6661]">{{ entry[4]|relative }}</time>
                 {% else %}
                     <span class="font-medium {{ 'text-teal-200' if dark else 'text-teal-700' }}">{{ book.chapters_count }} {{ 'chapter' if book.chapters_count == 1 else 'chapters' }}</span>
                 {% endif %}
                 {% if last_read and not releases %}
                     {% set read_date = last_read|read_date %}
-                    <time datetime="{{ last_read.isoformat() }}" title="Last read {{ read_date }}" class="{{ 'text-teal-100' if dark else 'text-[#4d6661]' }}">{{ 'Read ' ~ read_date.split(',')[0] if compact else 'Last read ' ~ read_date }}</time>
+                    <time datetime="{{ last_read.isoformat() }}" title="Last read {{ read_date }}" class="{{ 'text-teal-100' if dark else 'text-[#4d6661]' }}">{{ ('Read ' if compact else 'Last read ') ~ (last_read|relative) }}</time>
                 {% endif %}
             </div>
             <h3 class="mt-0.5 leading-snug font-semibold {{ 'text-[17px]' if compact else 'text-lg' }}">
                 <a href="/books/{{ book.id_book }}" class="rounded-sm hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600">{{ book.title }}</a>
             </h3>
             {% if releases and last_read %}
-                <time datetime="{{ last_read.isoformat() }}" class="mt-0.5 block text-xs text-[#4d6661]">Last read {{ last_read|read_date }}</time>
+                <time datetime="{{ last_read.isoformat() }}" class="mt-0.5 block text-xs text-[#4d6661]">Last read {{ last_read|relative }}</time>
             {% endif %}
         </article>
     {% endfor %}

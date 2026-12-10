@@ -1,19 +1,23 @@
 import logging
 import re
 from math import isfinite
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Literal
 from zipfile import BadZipFile, ZipFile
 
 from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Request
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import joinedload
 
+from config import COVERS_PATH
 from database import SessionLocal
 from models import Book, Chapter, Followed, ReadChapter
 from sites.downloads import cache_book, cache_chapter, cached_file, can_download
 from utils.cbz import IMAGE_TYPES, image_suffix
+from utils.custom_request import request
 from web.auth import profile, same_origin, sign_in_required
 from web.views import render
 
@@ -177,3 +181,48 @@ def chapter_image(book_id: int, chapter_id: int, page: int):
         except (BadZipFile, OSError, RuntimeError):
             logger.exception("Could not open image %s of chapter %s", page, chapter_id)
     raise HTTPException(404, "Page unavailable")
+
+
+COVER_NAME = re.compile(r"\d+\.(?:jpg|jpeg|png|gif|webp|avif)")
+COVER_CACHE = {"Cache-Control": "public, max-age=86400"}
+
+
+@router.get("/covers/{book_id}")
+def cover_image(book_id: int):
+    """Serve a book cover from local storage, downloading and caching it on first use."""
+    with SessionLocal() as session:
+        book = session.get(Book, book_id)
+        if book is None:
+            raise HTTPException(404, "Book unavailable")
+        cover_path, cover_url = book.cover_path, book.cover_url
+
+    if cover_path and COVER_NAME.fullmatch(cover_path):
+        path = (COVERS_PATH / cover_path).resolve()
+        if path.is_relative_to(COVERS_PATH.resolve()) and path.is_file() and path.stat().st_size:
+            return FileResponse(path, media_type=IMAGE_TYPES[path.suffix.lower()], headers=COVER_CACHE)
+    if not cover_url:
+        raise HTTPException(404, "Cover unavailable")
+
+    response = request(cover_url, timeout=20)
+    if response is None or response.status_code != 200:
+        return RedirectResponse(cover_url, status_code=307)
+    with response:
+        data = response.content
+    suffix = image_suffix(data)
+    if suffix is None:
+        return RedirectResponse(cover_url, status_code=307)
+
+    relative = f"{book_id}{suffix}"
+    COVERS_PATH.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=COVERS_PATH, suffix=".tmp", delete=False) as temporary:
+        tmp_path = Path(temporary.name)
+    try:
+        tmp_path.write_bytes(data)
+        tmp_path.replace(COVERS_PATH / relative)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    with SessionLocal.begin() as session:
+        book = session.get(Book, book_id)
+        if book is not None:
+            book.cover_path = relative
+    return Response(data, media_type=IMAGE_TYPES[suffix], headers=COVER_CACHE)

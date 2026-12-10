@@ -17,3 +17,4 @@ DATABASE_URL = URL.create(
 )
 
 FILES_PATH = Path("/srv/storage/reader/files")
+COVERS_PATH = FILES_PATH.parent / "covers"

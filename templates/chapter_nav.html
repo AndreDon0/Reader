@@ -1,0 +1,32 @@
+{% from "icons.html" import icon %}
+{% macro chapter_nav(book, chapter, previous, following, chapters, position, page_count=0) -%}
+{% set control = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-[#d9e6e0] bg-white px-3 py-2 text-sm font-semibold text-teal-800 hover:bg-teal-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700' %}
+{% set popup_side = 'bottom-full mb-2' if position == 'bottom' else 'top-full mt-2' %}
+<nav aria-label="Chapter navigation"
+     class="sticky {{ 'bottom-0 mt-4' if position == 'bottom' else 'top-0' }} z-30 mx-auto flex w-full max-w-3xl items-center justify-center gap-2 rounded-xl border border-[#d9e6e0] bg-white/95 px-3 py-2 backdrop-blur sm:gap-3">
+    {% if previous %}
+        <a href="/books/{{ book.id_book }}/chapters/{{ previous.id_chapter }}" rel="prev" aria-label="Previous chapter" class="{{ control }}">{{ icon("previous", 18) }}</a>
+    {% else %}
+        <span aria-disabled="true" aria-label="Previous chapter" class="grid size-10 place-items-center rounded-lg border border-[#d9e6e0] text-[#4d6661] opacity-45">{{ icon("previous", 18) }}</span>
+    {% endif %}
+    <details data-popup class="relative">
+        <summary class="{{ control }} cursor-pointer list-none [&::-webkit-details-marker]:hidden">{{ icon("contents", 18) }} Chapters</summary>
+        <ul class="absolute {{ popup_side }} left-1/2 z-20 max-h-72 w-72 max-w-[85vw] -translate-x-1/2 overflow-y-auto rounded-xl border border-[#d9e6e0] bg-white p-1.5 shadow-lg">
+            {% for entry in chapters %}
+                <li>
+                    <a href="/books/{{ book.id_book }}/chapters/{{ entry.id_chapter }}" {% if entry.id_chapter == chapter.id_chapter %}aria-current="page"{% endif %}
+                       class="block rounded-lg px-3 py-2 text-sm wrap-break-word hover:bg-teal-50 focus-visible:outline-2 focus-visible:outline-teal-700 aria-[current=page]:bg-teal-100 aria-[current=page]:font-semibold">{{ entry.name or 'Chapter ' ~ entry.number }}</a>
+                </li>
+            {% endfor %}
+        </ul>
+    </details>
+    {% if position == 'bottom' and page_count %}
+        <span data-page-indicator class="rounded-lg border border-[#d9e6e0] bg-white px-2.5 py-1.5 text-sm tabular-nums text-[#4d6661]">1 / {{ page_count }}</span>
+    {% endif %}
+    {% if following %}
+        <a href="/books/{{ book.id_book }}/chapters/{{ following.id_chapter }}" rel="next" aria-label="Next chapter" class="{{ control }}">{{ icon("next", 18) }}</a>
+    {% else %}
+        <a href="/books/{{ book.id_book }}" aria-label="Last chapter, return to book" title="Last chapter — return to book" class="{{ control }}">{{ icon("book", 18) }}</a>
+    {% endif %}
+</nav>
+{%- endmacro %}
