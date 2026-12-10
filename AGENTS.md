@@ -1,13 +1,19 @@
-# Rules to use this folder
+# Repository rules
 
-- Keep this file as readble and small as possible. Try to use less words expressing your meaning.
-- If use asked to change something here. Change it only here, in `~/Reader/`. Docker, `/srv/` ... needs user permission.
-- If you change anything not related to site or new sourse adding to sites, you need to tell about this changes to user.
-- After you done - commit.
+- Keep this file short and easy to read.
+- Keep changes inside this repository. Ask the user before making changes to Docker, `/srv/`, or anything outside the repository.
+- Tell the user about any changes unrelated to the website or to adding a new source.
+- Commit your changes when you finish.
 
-## Structure of project
+## Project structure
 
-- `migration/` - alembic's folder for db migration.
-- `sites/` - core of this project where says how to download from sites. `manhuazhan.py` was created by user and should be used as reference.
-- `utils/` - some tools what impove code readbility. I you use something simular in 2 places it make sance to impliment a tool.
-- `static/`, `templates/`, `web` and other site ralated files should be changes by rally strong model with development of UI skills.
+- `migrations/` contains Alembic database migrations.
+- `sites/` contains the code that downloads content from source sites. Use the user-authored `sites/manhuazhan.py` from commit `b459609` as a reference.
+- `utils/` contains helpers that make the code easier to read. Consider extracting a helper when similar logic appears in two places.
+- Use a model with strong frontend and UI development skills for changes to `static/`, `templates/`, `web/`, and other website files.
+
+## Notes
+
+- Document local verification in `README.md`. Cover starting FastAPI, rebuilding Tailwind CSS after frontend changes, and checking Alembic migrations against a development database.
+- Register new sources in `sites/registry.py` and verify that the release updater (`update_new.py`) picks them up.
+- Check whether the `process_novgo.service` commands in `README.md` still match the deployed service. The repository now uses `update_new.py` as the release updater.
