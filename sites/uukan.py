@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 HOSTS = {"www.uukan.org", "uukan.org"}
 BOOK_PATH = re.compile(r"/book/[A-Za-z0-9]+\.html$")
 CHAPTER_PATH = re.compile(r"/chapter/[A-Za-z0-9]+/[A-Za-z0-9]+\.html$")
-STATUS_MAP = {"连载中": BookStatus.ONGOING, "已完结": BookStatus.COMPLETED}
+STATUS_MAP = {"连载中": BookStatus.ONGOING, "已完结": BookStatus.COMPLETED, "全本": BookStatus.COMPLETED}
 
 
 def _parse_number(name: str) -> int | None:
