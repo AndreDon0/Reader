@@ -24,6 +24,7 @@ uv run fastapi dev main.py --host 0.0.0.0 --port 8000
 ```
 sudo systemctl enable --now reader_site.service reader_update_new.service
 sudo systemctl disable --now reader_site.service reader_update_new.service
+sudo systemctl restart reader_site.service reader_update_new.service
 journalctl -u reader_site.service -f
 journalctl -u reader_update_new.service -f
 ```
