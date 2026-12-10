@@ -64,8 +64,23 @@ class Pigmh(BaseSite):
                 links.append(urljoin(self.url, f"/comic/{match[1]}"))
         return list(dict.fromkeys(links))
 
+    def _page_soup(self, url: str, timeout: float = 10):
+        """Fetch a page directly with retries.
+
+        The site is reachable without the VPN pool, which is unreliable on this
+        host, and it rejects request bursts — so go direct and back off on failures.
+        """
+        soup = request_soup(url, timeout=timeout, direct=True)
+        for attempt in range(1, 3):
+            if soup.select_one("main") is not None:
+                return soup
+            logger.warning("Retrying %s (attempt %d of 2)", url, attempt + 1)
+            sleep(2 * attempt)
+            soup = request_soup(url, timeout=timeout, direct=True)
+        return soup
+
     def new(self) -> list[str]:
-        soup = request_soup(urljoin(self.url, "update"), timeout=10)
+        soup = self._page_soup(urljoin(self.url, "update"), timeout=10)
         return self._comic_links(soup)
 
     def search(self, title: str) -> list[str]:
@@ -73,7 +88,7 @@ class Pigmh(BaseSite):
         return self._comic_links(soup)
 
     def catalog(self) -> list[str]:
-        soup = request_soup(urljoin(self.url, "category"), timeout=10)
+        soup = self._page_soup(urljoin(self.url, "category"), timeout=10)
         pages = set()
         for link in soup.select('a[href*="/category/page/"]'):
             match = re.fullmatch(r"/category/page/(\d+)", urlsplit(link["href"]).path)
@@ -84,7 +99,7 @@ class Pigmh(BaseSite):
         links = []
         for page in range(1, last_page + 1):
             page_url = urljoin(self.url, "category") if page == 1 else urljoin(self.url, f"category/page/{page}")
-            page_soup = request_soup(page_url, timeout=10)
+            page_soup = self._page_soup(page_url, timeout=10)
             links.extend(self._comic_links(page_soup))
         return list(dict.fromkeys(links))
 
@@ -95,7 +110,7 @@ class Pigmh(BaseSite):
             logger.warning("Unexpected PIGMH book URL: %s", book_url)
             return
         book_url = urljoin(self.url, f"/comic/{match[1]}")
-        soup = request_soup(book_url, timeout=10)
+        soup = self._page_soup(book_url, timeout=10)
 
         title = soup.select_one("main h1")
         cover = soup.select_one("main figure img")
@@ -261,7 +276,7 @@ class Pigmh(BaseSite):
         for attempt in range(3):
             if attempt:
                 sleep(2 * attempt)
-            soup = request_soup(chapter_url, timeout=10)
+            soup = request_soup(chapter_url, timeout=10, direct=True)
             blob = next(
                 (
                     match[1]
@@ -290,7 +305,7 @@ class Pigmh(BaseSite):
                 for number, url in enumerate(urls, start=1):
                     image, status = None, None
                     for attempt in range(2):
-                        response = request(url, timeout=20)
+                        response = request(url, timeout=20, direct=True)
                         if response is None:
                             continue
                         with response:
