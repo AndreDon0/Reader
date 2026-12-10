@@ -12,6 +12,7 @@ from database import SessionLocal
 from models import Book, Chapter
 from sites.novgo import Novgo
 from sites.pigmh import Pigmh
+from sites.uukan import Uukan
 
 logger = logging.getLogger(__name__)
 LEGACY_CACHE = Path(__file__).resolve().parents[1] / "data"
@@ -22,6 +23,8 @@ DOWNLOADERS = {
     "www.novgo.net": Novgo,
     "www.pigmh.com": Pigmh,
     "m.pigmh.com": Pigmh,
+    "www.uukan.org": Uukan,
+    "uukan.org": Uukan,
 }
 
 
