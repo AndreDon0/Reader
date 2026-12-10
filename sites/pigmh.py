@@ -114,22 +114,35 @@ class Pigmh(BaseSite):
 
         title = soup.select_one("main h1")
         cover = soup.select_one("main figure img")
-        if title is None or not title.get_text(strip=True) or cover is None or not cover.get("src"):
-            logger.warning("Book metadata missing for %s", book_url)
+        if title is None or not title.get_text(strip=True):
+            logger.warning("Book title missing for %s", book_url)
             return
+        # Some books ship without a cover image; the UI falls back to a placeholder.
+        cover_src = cover.get("src") if cover is not None else ""
+        cover_url = urljoin(book_url, cover_src) if cover_src else ""
 
         chapters = []
         seen = set()
         grid = soup.select_one("#chapter-grid")
         if grid is not None:
-            for link in grid.select("a[href]"):
-                chapter = self._site_path(link["href"], CHAPTER_PATH)
-                name = link.get_text(" ", strip=True)
-                if chapter and name:
-                    chapter_url = urljoin(self.url, chapter[0])
-                    if chapter_url not in seen:
-                        seen.add(chapter_url)
-                        chapters.append((chapter_url, name))
+            ordered_links = grid.select("a[href]")
+        else:
+            # Books without a full chapter grid list their chapters in the
+            # "latest chapters" section, newest first — reverse to reading order.
+            section = next(
+                (candidate for candidate in soup.select("main section")
+                 if any(heading.get_text(strip=True) == "最新章节" for heading in candidate.select("h2"))),
+                None,
+            )
+            ordered_links = list(reversed(section.select("a[href]"))) if section is not None else []
+        for link in ordered_links:
+            chapter = self._site_path(link["href"], CHAPTER_PATH)
+            name = link.get_text(" ", strip=True)
+            if chapter and name:
+                chapter_url = urljoin(self.url, chapter[0])
+                if chapter_url not in seen:
+                    seen.add(chapter_url)
+                    chapters.append((chapter_url, name))
         if not chapters:
             logger.warning("Chapter list missing for %s", book_url)
             return
@@ -163,7 +176,7 @@ class Pigmh(BaseSite):
             defaults={
                 "title": title.get_text(strip=True),
                 "description": description,
-                "cover_url": urljoin(book_url, cover["src"]),
+                "cover_url": cover_url,
                 "language": self.language,
                 "type": BookType.MANHUA,
                 "status": status,
@@ -174,7 +187,7 @@ class Pigmh(BaseSite):
         )
         book.title = title.get_text(strip=True)
         book.description = description
-        book.cover_url = urljoin(book_url, cover["src"])
+        book.cover_url = cover_url
         book.status = status
 
         if author_name and len(author_name) <= 50:
