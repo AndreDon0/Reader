@@ -1,6 +1,6 @@
 # Project for learning how to read different languages.
 
-> Writtten partly by AI, reviuwed by human
+> Written partly by AI, reviewed by human
 
 It include site what download from other sites their new releases and display it in real time. After reader choosed their title for read, site download chapter and chapter after this from available sites and cache it.
 
