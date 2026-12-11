@@ -4,6 +4,7 @@
 - Keep changes inside this repository. Ask the user before making changes to Docker, `/srv/`, or anything outside the repository.
 - Tell the user about any changes unrelated to the website or to adding a new source.
 - Commit your changes when you finish.
+- Keep the cahnges and new files as minimal as possible.
 
 ## Project structure
 

@@ -1,5 +1,7 @@
 # Project for learning how to read different languages.
 
+> Writtten partly by AI, reviuwed by human
+
 It include site what download from other sites their new releases and display it in real time. After reader choosed their title for read, site download chapter and chapter after this from available sites and cache it.
 
 Also it provide dictionary and helpfull AI assistant.
@@ -28,3 +30,9 @@ sudo systemctl restart reader_site.service reader_update_new.service
 journalctl -u reader_site.service -f
 journalctl -u reader_update_new.service -f
 ```
+
+## To do list
+
+- Add a marker how long does it take to load chapter, or better load chapter page by page and open it instantly first page was opened
+- Covers for novels don't visible. Check why
+- Make top and bottom for chapters generic, so they would stuck to screen and go away only after scrolling. Like in https://mangafire.to/. I can read without obstriction. And after a slight tap navigate on book and sight
