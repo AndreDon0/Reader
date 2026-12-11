@@ -7,6 +7,7 @@ user follows, nobody has read, and auto-download is off (see quiet_book).
 
 import sys
 from pathlib import Path
+from time import sleep
 from urllib.parse import urlsplit
 
 # Flat layout: the project modules live at the repo root, not in a package.
@@ -121,6 +122,42 @@ def clear_cached(site, chapter_url: str) -> None:
         chapter.file_path = None
 
 
+def process_book_complete(site, book_url: str, required_urls: set, attempts: int = 3):
+    """Re-process a book until it exists and holds all required chapter URLs.
+
+    Live sites drop requests intermittently; a single pass can recreate a
+    book with a partial chapter set or not at all. Returns
+    (book_id, title, chapter_urls) — book_id is None if it never appeared.
+    """
+    book_id, title, urls = None, None, set()
+    for attempt in range(1, attempts + 1):
+        site.process_book(book_url)
+        with SessionLocal() as session:
+            book = session.scalar(select(Book).where(Book.url == book_url))
+            if book is not None:
+                book_id = book.id_book
+                title = book.title
+                urls = set(session.scalars(
+                    select(Chapter.url).where(Chapter.id_book == book_id)
+                ).all())
+        if book_id is not None and required_urls <= urls:
+            break
+        if attempt < attempts:
+            sleep(5)
+    return book_id, title, urls
+
+
+def retry_flaky(fn, attempts: int = 3, delay: float = 5):
+    """Live sites drop requests intermittently; give a flaky step a second chance."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return fn()
+        except ValueError:
+            if attempt == attempts:
+                raise
+            sleep(delay)
+
+
 def assert_chapter_file(site, path) -> None:
     """The cached file must exist, be non-empty, and hold real content."""
     assert path.is_file(), f"{path} was not written"
@@ -133,3 +170,21 @@ def assert_chapter_file(site, path) -> None:
             assert archive.namelist(), f"{path} has no pages"
     else:
         assert path.read_text(encoding="utf-8").strip(), f"{path} has no text"
+
+
+# Load-time results, printed as a table after the run (tests/test_load_times.py).
+TIMINGS: list[dict] = []
+
+
+def record_timing(site_name: str, part: str, seconds: float, status) -> None:
+    TIMINGS.append({"site": site_name, "part": part, "seconds": seconds, "status": status})
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
+    if not TIMINGS:
+        return
+    terminalreporter.write_sep("=", "Load times (seconds)")
+    terminalreporter.write_line(f"{'SITE':<7}  {'PART':<8}  {'SECONDS':>7}  STATUS")
+    for row in TIMINGS:
+        status = row["status"] if row["status"] is not None else "unreachable"
+        terminalreporter.write_line(f"{row['site']:<7}  {row['part']:<8}  {row['seconds']:>7.2f}  {status}")

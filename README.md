@@ -46,6 +46,9 @@ uv run pytest -m slow    # only the full catalog crawls (minutes, many requests)
 - They need the same `.env` and database as the deployed services.
 - A page the site refuses from this host (PIGMH's WAF, HTTP 403) makes the
   test skip with a reason, not fail.
+- Load-time probes (`tests/test_load_times.py`) time every part of every
+  site — landing, feed, search, book page, chapter page, first image — and
+  print a table after the run.
 
 ## To do list
 

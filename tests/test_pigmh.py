@@ -7,9 +7,10 @@ blocks it, instead of failing on a site-side block.
 """
 
 import shutil
+from urllib.parse import urljoin
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from conftest import (
     assert_chapter_file,
@@ -17,7 +18,9 @@ from conftest import (
     chapter_urls,
     clear_cached,
     first_chapter,
+    process_book_complete,
     quiet_book,
+    retry_flaky,
     site_for,
     smallest_book,
 )
@@ -53,16 +56,26 @@ def test_site_contract():
 
 def test_is_up():
     site = site_for(SITE)
+    with SessionLocal() as session:
+        before = session.scalar(
+            select(func.max(SiteCheck.checked_at)).where(SiteCheck.id_site == site.id_site)
+        )
     assert site.is_up() is True, f"{SITE.name} homepage not reachable"
     with SessionLocal() as session:
-        check = session.scalar(
-            select(SiteCheck).where(SiteCheck.id_site == site.id_site).limit(1)
+        latest = session.scalar(
+            select(SiteCheck)
+            .where(SiteCheck.id_site == site.id_site)
+            .order_by(SiteCheck.checked_at.desc())
+            .limit(1)
         )
-    assert check is not None, "is_up did not record a SiteCheck row"
+    assert latest is not None
+    assert latest.is_up is True
+    assert before is None or latest.checked_at > before, "is_up did not record a new check"
 
 
 def test_new():
     site = site_for(SITE)
+    skip_if_blocked(urljoin(site.url, "update"))
     urls = site.new()
     assert isinstance(urls, list)
     assert urls, "new() returned no book URLs"
@@ -173,24 +186,20 @@ def test_delete_book_and_redownload():
         assert session.get(Book, book["id"]) is None
 
     # The source must rebuild the book from the site alone.
-    site.process_book(book["url"])
+    book_id, title, new_urls = process_book_complete(site, book["url"], old_urls)
+    assert book_id is not None, "process_book did not recreate the book"
+    assert book_id != book["id"]
+    assert title
+    assert old_urls <= new_urls, "recreation lost chapters"
     with SessionLocal() as session:
-        rebuilt = session.scalar(select(Book).where(Book.url == book["url"]))
-        assert rebuilt is not None, "process_book did not recreate the book"
-        assert rebuilt.id_book != book["id"]
-        assert rebuilt.title
-        new_urls = set(session.scalars(
-            select(Chapter.url).where(Chapter.id_book == rebuilt.id_book)
-        ).all())
-        assert old_urls <= new_urls, "recreation lost chapters"
         chapter = session.scalar(
-            select(Chapter).where(Chapter.id_book == rebuilt.id_book)
+            select(Chapter).where(Chapter.id_book == book_id)
             .order_by(Chapter.number).limit(1)
         )
 
     # Re-download one chapter through the real cache pipeline.
     skip_if_blocked(chapter.url)
-    site.process_chapter(chapter.url)
+    retry_flaky(lambda: site.process_chapter(chapter.url))
     with SessionLocal() as session:
         cached = session.get(Chapter, chapter.id_chapter)
         path = cached_file(cached, site.id_site)
@@ -202,6 +211,7 @@ def test_delete_book_and_redownload():
 def test_catalog():
     """Full category crawl (~50 pages). Run with: pytest -m slow"""
     site = site_for(SITE)
+    skip_if_blocked(urljoin(site.url, "category"))
     links = site.catalog()
     assert links, "catalog() returned no links"
     assert len(links) == len(set(links)), "catalog() returned duplicates"
