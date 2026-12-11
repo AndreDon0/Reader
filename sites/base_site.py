@@ -1,4 +1,6 @@
 import logging
+from datetime import datetime, timezone
+from time import sleep
 
 from sqlalchemy.orm import Session, sessionmaker
 from models import Site, Language, SiteCheck
@@ -15,6 +17,8 @@ class BaseSite:
     language = Language.ENGLISH
     # Extension for cached chapter files: "" for plain text, ".cbz" for comic archives.
     chapter_suffix = ""
+    # Fetch pages directly instead of through the VPN pool.
+    direct = False
 
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self.session_factory = session_factory
@@ -30,17 +34,23 @@ class BaseSite:
             self.id_site = site.id_site
 
     def is_up(self) -> bool:
-        up = request(self.url, timeout=10).status_code == 200
+        # The sites answer intermittently with connection errors and single
+        # probes flap, so try a few times before declaring the site down.
+        up = False
+        for attempt in range(1, 4):
+            response = request(self.url, timeout=10, direct=self.direct)
+            up = response is not None and response.status_code == 200
+            if response is not None:
+                response.close()
+            if up:
+                break
+            if attempt < 3:
+                sleep(2 * attempt)
 
+        # SiteCheck is an append-only trail (checked_at is part of the PK):
+        # record a fresh row per check instead of matching the stale first one.
         with self.session_factory.begin() as session:
-            site = get_or_create(
-                session,
-                SiteCheck,
-                defaults={"is_up": up},
-                id_site=self.id_site,
-            )
-
-            self.id_site = site.id_site
+            session.add(SiteCheck(id_site=self.id_site, is_up=up, checked_at=datetime.now(timezone.utc)))
         return up
     
     # Get new titles

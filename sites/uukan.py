@@ -8,7 +8,7 @@ from urllib.parse import quote, urljoin, urlsplit
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from models import Author, Book, BookStatus, BookType, Chapter, SiteCheck, Tag, Language
+from models import Author, Book, BookStatus, BookType, Chapter, Tag, Language
 from sites.base_site import BaseSite
 from utils.custom_request import request, request_soup
 from utils.db import get_or_create, transactional
@@ -32,14 +32,8 @@ class Uukan(BaseSite):
     url = "https://www.uukan.org/"
     language = Language.CHINESE
     chapter_suffix = ""
-
-    def is_up(self) -> bool:
-        # The site is reachable directly; the VPN pool is degraded on this host.
-        response = request(self.url, timeout=10, direct=True)
-        up = response is not None and response.status_code == 200
-        with self.session_factory.begin() as session:
-            get_or_create(session, SiteCheck, defaults={"is_up": up}, id_site=self.id_site)
-        return up
+    # The site is reachable directly; the VPN pool is degraded on this host.
+    direct = True
 
     def _valid(self, url: str, pattern: re.Pattern) -> bool:
         parts = urlsplit(url)
