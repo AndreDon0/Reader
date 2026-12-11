@@ -11,6 +11,7 @@
 - `migrations/` contains Alembic database migrations.
 - `sites/` contains the code that downloads content from source sites. Use the user-authored `sites/manhuazhan.py` from commit `b459609` as a reference.
 - `utils/` contains helpers that make the code easier to read. Consider extracting a helper when similar logic appears in two places.
+- `tests/` - folder for tests.
 - Use a model with strong frontend and UI development skills for changes to `static/`, `templates/`, `web/`, and other website files.
 
 ## Notes

@@ -23,3 +23,13 @@ dependencies = [
 deploy = [
     "gunicorn>=23",
 ]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "slow: full catalog crawls; minutes and hundreds of requests — run with: pytest -m slow",
+]
+addopts = '-m "not slow"'

@@ -31,6 +31,22 @@ journalctl -u reader_site.service -f
 journalctl -u reader_update_new.service -f
 ```
 
+## Tests
+
+The suite probes every registered source against the live site and the real
+database — the same code paths the deployed services use:
+
+```
+uv run pytest            # every source, except the slow catalog crawls
+uv run pytest -m slow    # only the full catalog crawls (minutes, many requests)
+```
+
+- Destructive tests delete and re-create one book per source, but only books
+  that no user follows, nobody has read, and auto-download is off.
+- They need the same `.env` and database as the deployed services.
+- A page the site refuses from this host (PIGMH's WAF, HTTP 403) makes the
+  test skip with a reason, not fail.
+
 ## To do list
 
 - Add a marker how long does it take to load chapter, or better load chapter page by page and open it instantly first page was opened

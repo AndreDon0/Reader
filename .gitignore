@@ -17,3 +17,4 @@ node_modules
 # Local folders and projects
 logs/
 tmp/
+.pytest_cache/
