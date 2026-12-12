@@ -12,9 +12,28 @@ from utils.pool import PriorityPool
 logger = logging.getLogger(__name__)
 
 INTERVAL = 300
+DB_RETRY_SECONDS = 10
 pool = PriorityPool()
-sites = [site(SessionLocal) for site in SITE_CLASSES]
+sites: list[BaseSite] = []
 download_job = None
+
+def build_sites(session_factory=SessionLocal, retry_seconds: float = DB_RETRY_SECONDS) -> list[BaseSite]:
+    """Build every registered site, waiting for the database at boot.
+
+    After a reboot Postgres may still be starting. Crashing here used to
+    leave a half-alive process behind (the pool's threads outlive the main
+    thread), so the service looked active while nothing was polled. Wait and
+    retry instead; log the exception type, never the connection string.
+    """
+    while True:
+        try:
+            return [site(session_factory) for site in SITE_CLASSES]
+        except Exception as exc:
+            logger.error(
+                "Database unavailable (%s); retrying in %s seconds",
+                type(exc).__name__, retry_seconds,
+            )
+            time.sleep(retry_seconds)
 
 def process_site(site: BaseSite) -> None:
     if site.is_up():
@@ -47,8 +66,10 @@ def iter() -> None:
 
 
 def main() -> None:
+    global sites
     configure_logging()
     logger.info("Polling each site every %s seconds", INTERVAL)
+    sites = build_sites()
 
     try:
         while True:

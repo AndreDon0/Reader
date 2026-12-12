@@ -64,19 +64,21 @@ class Pigmh(BaseSite):
                 links.append(urljoin(self.url, f"/comic/{match[1]}"))
         return list(dict.fromkeys(links))
 
-    def _page_soup(self, url: str, timeout: float = 10):
+    def _page_soup(self, url: str, timeout: float = 10, attempts: int = 3):
         """Fetch a page directly with retries.
 
         The site is reachable without the VPN pool, which is unreliable on this
-        host, and it rejects request bursts — so go direct and back off on failures.
+        host, and it rejects request bursts — so go direct and back off on
+        failures. Every fetch is checked, including the last one.
         """
-        soup = request_soup(url, timeout=timeout, direct=True)
-        for attempt in range(1, 3):
-            if soup.select_one("main") is not None:
-                return soup
-            logger.warning("Retrying %s (attempt %d of 2)", url, attempt + 1)
-            sleep(2 * attempt)
+        soup = None
+        for attempt in range(1, attempts + 1):
             soup = request_soup(url, timeout=timeout, direct=True)
+            if soup is not None and soup.select_one("main") is not None:
+                return soup
+            if attempt < attempts:
+                logger.warning("Retrying %s (attempt %d of %d)", url, attempt + 1, attempts)
+                sleep(2 * attempt)
         return soup
 
     def new(self) -> list[str]:

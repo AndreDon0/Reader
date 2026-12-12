@@ -53,6 +53,12 @@ uv run pytest -m slow    # only the full catalog crawls (minutes, many requests)
   web app itself — main, catalog, search, book, chapter, history, library,
   account — through TestClient (signed-in pages on a throwaway account that
   is removed after the run) and fail anything slower than one second.
+- Updater service tests (`tests/test_updater_service.py`) watch the deployed
+  pipeline, not just the code: the updater waits for the database at boot
+  instead of crashing, pool workers are daemon threads (a crashed updater
+  must exit so systemd can restart it), a subprocess with an unreachable
+  database stays alive and logs, and the running service's log must stay
+  fresh — a stale log fails with the restart command.
 
 ## To do list
 

@@ -17,6 +17,11 @@ class PriorityPool:
             threading.Thread(
                 target=self._worker,
                 name=f"PriorityWorker-{i}",
+                # Daemon workers let the process exit when the main thread
+                # fails, so a supervisor (systemd) can restart it. Non-daemon
+                # workers once kept a crashed updater alive as a zombie while
+                # the service still looked active.
+                daemon=True,
             )
             for i in range(workers)
         ]

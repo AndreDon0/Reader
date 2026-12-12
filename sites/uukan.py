@@ -51,6 +51,7 @@ class Uukan(BaseSite):
             if soup is not None and len(soup.get_text(strip=True)) > 50:
                 return soup
             if attempt < attempts:
+                logger.warning("Retrying %s (attempt %d of %d)", url, attempt + 1, attempts)
                 sleep(2 * attempt)
         return soup
 

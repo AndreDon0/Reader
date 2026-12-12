@@ -34,7 +34,9 @@ def test_update_new_builds_every_registered_site():
     import update_new
 
     try:
-        assert [type(site) for site in update_new.sites] == SITE_CLASSES
+        # The service builds its sites at startup, waiting for the database.
+        built = update_new.build_sites()
+        assert [type(site) for site in built] == SITE_CLASSES
     finally:
-        # The module-level PriorityPool keeps non-daemon worker threads alive.
+        # Shut the module-level pool down so pytest does not wait on its threads.
         update_new.pool.shutdown()
