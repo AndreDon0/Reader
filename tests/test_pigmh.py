@@ -10,6 +10,7 @@ import shutil
 from urllib.parse import urljoin
 
 import pytest
+from bs4 import BeautifulSoup
 from sqlalchemy import func, select
 
 from conftest import (
@@ -56,6 +57,7 @@ def test_site_contract():
 
 def test_is_up():
     site = site_for(SITE)
+    skip_if_blocked(site.url)
     with SessionLocal() as session:
         before = session.scalar(
             select(func.max(SiteCheck.checked_at)).where(SiteCheck.id_site == site.id_site)
@@ -205,6 +207,52 @@ def test_delete_book_and_redownload():
         path = cached_file(cached, site.id_site)
     assert path is not None, "chapter was not cached after re-download"
     assert_chapter_file(site, path)
+
+
+def test_catalog_parses_every_page_and_dedupes(monkeypatch):
+    site = site_for(SITE)
+    pages = {
+        urljoin(site.url, "category"): (
+            '<html><body><main><a href="/category/page/2">2</a>'
+            '<a href="/comic/aaa">a</a></main></body></html>'
+        ),
+        urljoin(site.url, "category/page/2"): (
+            '<html><body><main><a href="/comic/bbb">b</a><a href="/comic/aaa">a</a></main></body></html>'
+        ),
+    }
+
+    def fake_soup(url, *args, **kwargs):
+        return BeautifulSoup(pages.get(url, "<html><body></body></html>"), "lxml")
+
+    monkeypatch.setattr(site, "_page_soup", fake_soup)
+    links = site.catalog()
+
+    assert links == [f"{site.url}comic/aaa", f"{site.url}comic/bbb"]
+
+
+def test_catalog_raises_when_a_category_page_is_blocked(monkeypatch):
+    site = site_for(SITE)
+    pages = {
+        urljoin(site.url, "category"): (
+            '<html><body><main><a href="/category/page/2">2</a></main></body></html>'
+        ),
+    }
+
+    def fake_soup(url, *args, **kwargs):
+        return BeautifulSoup(pages.get(url, "<html><body></body></html>"), "lxml")
+
+    monkeypatch.setattr(site, "_page_soup", fake_soup)
+    with pytest.raises(RuntimeError, match="incomplete"):
+        site.catalog()
+
+
+def test_process_catalog_refuses_to_cache_an_empty_list(tmp_path, monkeypatch):
+    site = site_for(SITE)
+    monkeypatch.setattr(site, "catalog", lambda: [])
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(RuntimeError, match="empty"):
+        site.process_catalog()
+    assert not (tmp_path / "tmp" / "pigmh_catalog.json").exists()
 
 
 @pytest.mark.slow

@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 from pathlib import Path
@@ -7,9 +8,11 @@ from urllib.parse import quote, urljoin, urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from tqdm import tqdm
 
 from models import Author, Book, BookStatus, BookType, Chapter, Tag, Language
 from sites.base_site import BaseSite
+from utils.checkpoint import load_checkpoint, save_checkpoint
 from utils.custom_request import request, request_soup
 from utils.db import get_or_create, transactional
 
@@ -18,6 +21,9 @@ logger = logging.getLogger(__name__)
 HOSTS = {"www.uukan.org", "uukan.org"}
 BOOK_PATH = re.compile(r"/book/[A-Za-z0-9]+\.html$")
 CHAPTER_PATH = re.compile(r"/chapter/[A-Za-z0-9]+/[A-Za-z0-9]+\.html$")
+CATEGORY_PATH = re.compile(r"/library/[A-Za-z0-9]+\.html$")
+CATEGORY_PAGE_PATH = re.compile(r"/library/[A-Za-z0-9]+/(\d+)\.html$")
+FULL_PAGE_PATH = re.compile(r"/full/(\d+)\.html$")
 STATUS_MAP = {"连载中": BookStatus.ONGOING, "已完结": BookStatus.COMPLETED, "全本": BookStatus.COMPLETED}
 
 
@@ -44,15 +50,17 @@ class Uukan(BaseSite):
         )
 
     def _page(self, url: str, attempts: int = 3):
-        """Fetch and parse a page, retrying the site's intermittent failures."""
-        soup = None
-        for attempt in range(1, attempts + 1):
-            soup = request_soup(url, timeout=15, direct=True)
-            if soup is not None and len(soup.get_text(strip=True)) > 50:
+        """Fetch and parse a page, retrying the site's intermittent failures.
+
+        Returns an empty soup when every attempt fails.
+        """
+        soup = request_soup(url, timeout=15, direct=True)
+        for attempt in range(2, attempts + 1):
+            if len(soup.get_text(strip=True)) > 50:
                 return soup
-            if attempt < attempts:
-                logger.warning("Retrying %s (attempt %d of %d)", url, attempt + 1, attempts)
-                sleep(2 * attempt)
+            logger.warning("Retrying %s (attempt %d of %d)", url, attempt, attempts)
+            sleep(2 * (attempt - 1))
+            soup = request_soup(url, timeout=15, direct=True)
         return soup
 
     def new(self) -> list[str]:
@@ -72,6 +80,111 @@ class Uukan(BaseSite):
             if self._valid(book_url, BOOK_PATH) and book_url not in found:
                 found.append(book_url)
         return found
+
+    def _book_links(self, soup) -> list[str]:
+        links = []
+        for link in soup.select('a[href^="/book/"]'):
+            book_url = urljoin(self.url, link["href"])
+            if self._valid(book_url, BOOK_PATH) and book_url not in links:
+                links.append(book_url)
+        return links
+
+    @staticmethod
+    def _last_page(soup, page_pattern: re.Pattern) -> int:
+        """The highest page a pagination bar advertises; deeper pages repeat the last one."""
+        pages = {1}
+        for link in soup.select("a[href]"):
+            match = page_pattern.fullmatch(urlsplit(link["href"]).path)
+            if match:
+                pages.add(int(match[1]))
+        return max(pages)
+
+    def catalog(self) -> list[str]:
+        """Every book the site lists: homepage, all categories, and completed books."""
+        home_url, library_url = self.url, f"{self.url}library.html"
+        home = self._page(home_url)
+        library = self._page(library_url)
+
+        categories: list[str] = []
+        links = self._book_links(home)
+        for soup in (home, library):
+            for link in soup.select('a[href^="/library/"]'):
+                category_url = urljoin(self.url, link["href"])
+                if CATEGORY_PATH.fullmatch(urlsplit(category_url).path) and category_url not in categories:
+                    categories.append(category_url)
+        if not categories:
+            raise RuntimeError(
+                "UUKAN catalog found no categories — the site blocks the crawl or the structure changed"
+            )
+
+        # A blocked listing page must fail the whole crawl: caching a partial
+        # link list would silently miss the books on the pages that failed.
+        failed = [url for url, soup in ((home_url, home), (library_url, library))
+                  if not soup.get_text(strip=True)]
+        for category_url in categories:
+            soup = self._page(category_url)
+            if not soup.get_text(strip=True):
+                failed.append(category_url)
+                continue
+            before = len(links)
+            links.extend(self._book_links(soup))
+            for page in range(2, self._last_page(soup, CATEGORY_PAGE_PATH) + 1):
+                page_url = f"{category_url[:-5]}/{page}.html"
+                page_soup = self._page(page_url)
+                if not page_soup.get_text(strip=True):
+                    failed.append(page_url)
+                    continue
+                links.extend(self._book_links(page_soup))
+            if len(links) == before:
+                logger.warning("UUKAN category yielded no books: %s", category_url)
+
+        full_url = f"{self.url}full.html"
+        full = self._page(full_url)
+        if not full.get_text(strip=True):
+            failed.append(full_url)
+        else:
+            links.extend(self._book_links(full))
+            for page in range(2, self._last_page(full, FULL_PAGE_PATH) + 1):
+                page_url = f"{self.url}full/{page}.html"
+                page_soup = self._page(page_url)
+                if not page_soup.get_text(strip=True):
+                    failed.append(page_url)
+                    continue
+                links.extend(self._book_links(page_soup))
+
+        if failed:
+            raise RuntimeError(
+                f"UUKAN catalog crawl incomplete: {len(failed)} listing pages failed; "
+                "retry later — caching a partial list would silently miss books"
+            )
+        return list(dict.fromkeys(links))
+
+    def process_catalog(self) -> None:
+        path = Path("tmp/uukan_catalog.json")
+        if path.exists():
+            with open(path, "r", encoding="utf-8") as f:
+                links = json.load(f)
+        else:
+            links = self.catalog()
+
+        # A blocked crawl must not cache an empty link list.
+        if not links:
+            raise RuntimeError(
+                "UUKAN catalog is empty — the site blocks the crawl or the structure changed; "
+                "delete tmp/uukan_catalog.json and retry"
+            )
+        if not path.exists():
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(links, f)
+
+        state = load_checkpoint("uukan", 0)
+        for i in tqdm(range(state, len(links)), desc="Processing catalog"):
+            try:
+                self.process_book(links[i])
+            except Exception as e:
+                e.add_note(f"Failed to process book: {links[i]}")
+                raise
+            save_checkpoint("uukan", i + 1)
 
     @transactional
     def process_book(self, book_url: str, session: Session) -> None:

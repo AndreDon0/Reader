@@ -1,0 +1,14 @@
+[Unit]
+Description=Reader UUKAN catalog download
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=andredon
+WorkingDirectory=/home/andredon/Reader
+ExecStart=/home/andredon/Reader/.venv/bin/python -m sites.process.uukan
+Environment=PYTHONUNBUFFERED=1
+TimeoutStartSec=infinity
+Restart=on-failure
+RestartSec=300

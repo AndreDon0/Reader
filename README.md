@@ -31,6 +31,25 @@ journalctl -u reader_site.service -f
 journalctl -u reader_update_new.service -f
 ```
 
+## Catalog downloads
+
+Whole-site backfills run as one-shot units from the repo root:
+- systemd/process_pigmh.service runs sites/process/pigmh.py (PIGMH category pages)
+- systemd/process_uukan.service runs sites/process/uukan.py (UUKAN categories + completed books)
+
+Links are cached in tmp/<site>_catalog.json and progress resumes from tmp/checkpoint.json, so an interrupted run continues where it stopped. A blocked crawl fails instead of caching an empty list. On failure the unit retries after five minutes; `systemctl stop` halts it.
+
+Install and run once:
+
+```
+sudo cp systemd/process_pigmh.service systemd/process_uukan.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start process_pigmh.service process_uukan.service
+journalctl -u process_pigmh.service -f
+```
+
+The crawls are long: UUKAN fetches hundreds of listing pages plus one pass per book.
+
 ## Tests
 
 The suite probes every registered source against the live site and the real

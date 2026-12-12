@@ -49,6 +49,10 @@ class Pigmh(BaseSite):
     url = "https://www.pigmh.com/"
     language = Language.CHINESE
     chapter_suffix = ".cbz"
+    # The site is reachable directly; the VPN pool is degraded on this host,
+    # and every page fetch already goes direct — the health check should
+    # exercise the same route the downloads use.
+    direct = True
 
     @classmethod
     def _site_path(cls, href: str, pattern: re.Pattern[str]) -> re.Match[str] | None:
@@ -69,16 +73,15 @@ class Pigmh(BaseSite):
 
         The site is reachable without the VPN pool, which is unreliable on this
         host, and it rejects request bursts — so go direct and back off on
-        failures. Every fetch is checked, including the last one.
+        failures. Returns an empty soup when every attempt fails.
         """
-        soup = None
-        for attempt in range(1, attempts + 1):
-            soup = request_soup(url, timeout=timeout, direct=True)
-            if soup is not None and soup.select_one("main") is not None:
+        soup = request_soup(url, timeout=timeout, direct=True)
+        for attempt in range(2, attempts + 1):
+            if soup.select_one("main") is not None:
                 return soup
-            if attempt < attempts:
-                logger.warning("Retrying %s (attempt %d of %d)", url, attempt + 1, attempts)
-                sleep(2 * attempt)
+            logger.warning("Retrying %s (attempt %d of %d)", url, attempt, attempts)
+            sleep(2 * (attempt - 1))
+            soup = request_soup(url, timeout=timeout, direct=True)
         return soup
 
     def new(self) -> list[str]:
@@ -99,10 +102,19 @@ class Pigmh(BaseSite):
         last_page = max(pages, default=1)
 
         links = []
+        failed = []
         for page in range(1, last_page + 1):
             page_url = urljoin(self.url, "category") if page == 1 else urljoin(self.url, f"category/page/{page}")
             page_soup = self._page_soup(page_url, timeout=10)
+            if page_soup.select_one("main") is None:
+                failed.append(page_url)
+                continue
             links.extend(self._comic_links(page_soup))
+        if failed:
+            raise RuntimeError(
+                f"PIGMH catalog crawl incomplete: {len(failed)} of {last_page} category pages "
+                "are blocked; retry later — caching a partial list would silently miss books"
+            )
         return list(dict.fromkeys(links))
 
     @transactional
@@ -350,6 +362,14 @@ class Pigmh(BaseSite):
                 links = json.load(f)
         else:
             links = self.catalog()
+
+        # A blocked crawl must not cache an empty link list.
+        if not links:
+            raise RuntimeError(
+                "PIGMH catalog is empty — the site blocks the crawl or the structure changed; "
+                "delete tmp/pigmh_catalog.json and retry"
+            )
+        if not path.exists():
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(links, f)
 

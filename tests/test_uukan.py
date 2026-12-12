@@ -1,14 +1,14 @@
 """Live tests for the UUKAN source (https://www.uukan.org).
 
 UUKAN is reachable directly, so its tests fetch pages the same way the
-deployed updater does. UUKAN has no catalog() of its own — the tests pin the
-BaseSite fallback until one is implemented.
+deployed updater does. catalog() walks the site's categories and the
+completed-books list; the tests parse it from offline fixtures.
 """
 
-import logging
 import shutil
 
 import pytest
+from bs4 import BeautifulSoup
 from sqlalchemy import func, select
 
 from conftest import (
@@ -26,7 +26,6 @@ from conftest import (
 from config import FILES_PATH
 from database import SessionLocal
 from models import Book, Chapter, SiteCheck
-from sites.base_site import BaseSite
 from sites.downloads import cached_file
 from sites.uukan import Uukan
 from utils.custom_request import request
@@ -197,16 +196,89 @@ def test_delete_book_and_redownload():
     assert_chapter_file(site, path)
 
 
-def test_catalog_is_not_implemented(caplog):
+def test_catalog_collects_every_listed_book(monkeypatch):
+    """catalog() walks homepage, categories, and the completed-books list — offline fixtures."""
     site = site_for(SITE)
-    assert Uukan.catalog is BaseSite.catalog, "UUKAN grew a catalog(); update this test"
-    with caplog.at_level(logging.WARNING, logger="sites.base_site"):
-        assert site.catalog() == []
-    assert "not implemented" in caplog.text
+    pages = {
+        site.url: (
+            '<html><body>'
+            '<a href="/book/home1.html">h</a>'
+            '<a href="/library/catA.html">A</a><a href="/library/catB.html">B</a>'
+            '</body></html>'
+        ),
+        f"{site.url}library.html": (
+            '<html><body><a href="/library/catA.html">A</a><a href="/library/catC.html">C</a></body></html>'
+        ),
+        # Category A spans two pages; the bar advertises the last one.
+        f"{site.url}library/catA.html": (
+            '<html><body><a href="/book/a1.html">1</a><a href="/book/a2.html">2</a>'
+            '<a href="/library/catA/2.html">next</a></body></html>'
+        ),
+        f"{site.url}library/catA/2.html": '<html><body><a href="/book/a3.html">3</a></body></html>',
+        # Category B is a single page with no pagination bar.
+        f"{site.url}library/catB.html": '<html><body><a href="/book/b1.html">b</a></body></html>',
+        # Category C appears only in the library.html navigation.
+        f"{site.url}library/catC.html": '<html><body><a href="/book/c1.html">c</a></body></html>',
+        # Completed books: the bar advertises page 2.
+        f"{site.url}full.html": (
+            '<html><body><a href="/book/f1.html">f</a><a href="/full/2.html">next</a></body></html>'
+        ),
+        f"{site.url}full/2.html": '<html><body><a href="/book/f2.html">f</a></body></html>',
+    }
+
+    def fake_page(url, attempts=3):
+        return BeautifulSoup(pages.get(url, "<html><body></body></html>"), "lxml")
+
+    monkeypatch.setattr(site, "_page", fake_page)
+    links = site.catalog()
+
+    def book(name: str) -> str:
+        return f"{site.url}book/{name}.html"
+
+    expected = {book(n) for n in ("home1", "a1", "a2", "a3", "b1", "c1", "f1", "f2")}
+    assert set(links) == expected, f"catalog missed or invented books: {set(links) ^ expected}"
+    assert len(links) == len(set(links)), "catalog() returned duplicates"
+    for url in links:
+        assert_site_url(site, url)
 
 
-def test_process_catalog_is_not_implemented(caplog):
+def test_catalog_raises_when_the_site_lists_nothing(monkeypatch):
+    """A fully blocked crawl must fail loudly instead of caching an empty list."""
     site = site_for(SITE)
-    with caplog.at_level(logging.WARNING, logger="sites.base_site"):
-        assert site.process_catalog() is None
-    assert "not implemented" in caplog.text
+    monkeypatch.setattr(site, "_page", lambda url, attempts=3: BeautifulSoup("", "lxml"))
+    with pytest.raises(RuntimeError, match="no categories"):
+        site.catalog()
+
+
+def test_catalog_raises_when_a_listing_page_fails(monkeypatch):
+    """A blocked listing page must fail the crawl instead of caching a partial list."""
+    site = site_for(SITE)
+    pages = {
+        site.url: (
+            '<html><body><a href="/book/home1.html">h</a>'
+            '<a href="/library/catA.html">A</a></body></html>'
+        ),
+        f"{site.url}library.html": '<html><body><a href="/library/catA.html">A</a></body></html>',
+        f"{site.url}library/catA.html": (
+            '<html><body><a href="/book/a1.html">1</a>'
+            '<a href="/library/catA/2.html">next</a></body></html>'
+        ),
+        # Page 2 of category A is missing from the map: the site blocks it.
+        f"{site.url}full.html": '<html><body><a href="/book/f1.html">f</a></body></html>',
+    }
+
+    def fake_page(url, attempts=3):
+        return BeautifulSoup(pages.get(url, "<html><body></body></html>"), "lxml")
+
+    monkeypatch.setattr(site, "_page", fake_page)
+    with pytest.raises(RuntimeError, match="incomplete"):
+        site.catalog()
+
+
+def test_process_catalog_refuses_to_cache_an_empty_list(tmp_path, monkeypatch):
+    site = site_for(SITE)
+    monkeypatch.setattr(site, "catalog", lambda: [])
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(RuntimeError, match="empty"):
+        site.process_catalog()
+    assert not (tmp_path / "tmp" / "uukan_catalog.json").exists()
