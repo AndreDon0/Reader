@@ -49,6 +49,10 @@ uv run pytest -m slow    # only the full catalog crawls (minutes, many requests)
 - Load-time probes (`tests/test_load_times.py`) time every part of every
   site — landing, feed, search, book page, chapter page, first image — and
   print a table after the run.
+- Page-load probes (`tests/test_page_load_times.py`) time every page of the
+  web app itself — main, catalog, search, book, chapter, history, library,
+  account — through TestClient (signed-in pages on a throwaway account that
+  is removed after the run) and fail anything slower than one second.
 
 ## To do list
 
