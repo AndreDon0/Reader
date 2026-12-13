@@ -1,21 +1,19 @@
 import json
 import logging
 import re
-from base64 import b64decode
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import sleep
 from urllib.parse import urljoin, urlsplit
 from zipfile import ZipFile
 
-from Crypto.Cipher import AES
-from Crypto.Util.Padding import unpad
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from tqdm import tqdm
 
 from models import Author, Book, BookStatus, BookType, Chapter, Language, Tag
 from sites.base_site import BaseSite
+from utils.bzcms import PAGE_KEY, PARAMS_SCRIPT, decrypt_params, image_urls
 from utils.cbz import image_suffix
 from utils.checkpoint import load_checkpoint, save_checkpoint
 from utils.custom_request import request, request_soup
@@ -27,13 +25,8 @@ BOOK_PATH = re.compile(r"/comic/([A-Za-z0-9]+)/?")
 CHAPTER_PATH = re.compile(r"/chapter/([A-Za-z0-9]+)/?")
 SITE_HOSTS = {"www.pigmh.com", "m.pigmh.com"}
 
-# Chapter pages embed the image list in an inline script:
-#   var config = {index_url: '/'}, params = '<blob>', comic_state = '1'
-# The blob is a JS string with \u002b and \/ escapes; unescaped it is Base64 of
-# an IV (16 bytes) followed by AES-128-CBC ciphertext (PKCS7 padded). The key is
-# hardcoded in the site's obfuscated static/js/cms-2.0.1.min.js.
-PARAMS_SCRIPT = re.compile(r"""params\s*=\s*'((?:\\.|[^'\\])*)'""")
-PAGE_KEY=b"5V&RoR%Jf@pJPydF"
+# The encrypted chapter image list machinery lives in utils.bzcms, shared
+# with KAIXINMAN; PARAMS_SCRIPT and PAGE_KEY are re-exported from there.
 IMAGE_DOMAINS = ("bzcdn.net", "baozimh.com", "baozimhcn.com", "pigmh.com")
 
 status_map = {
@@ -242,51 +235,12 @@ class Pigmh(BaseSite):
         cache_chapter(session, chapter, chapter.book.site)
 
     @staticmethod
-    def _unescape_js(blob: str) -> str:
-        """Resolve JS string escapes (\\uXXXX, \\/, \\\\, \\n...) left to right."""
-        simple = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f", "/": "/", "\\": "\\"}
-
-        def replace(match: re.Match[str]) -> str:
-            sequence = match[1]
-            if sequence[0] == "u":
-                return chr(int(sequence[1:], 16))
-            return simple.get(sequence, sequence)
-
-        return re.sub(r"\\(u[0-9a-fA-F]{4}|.)", replace, blob)
-
-    @staticmethod
     def _decrypt_params(blob: str, chapter_url: str) -> dict:
-        try:
-            unescaped = Pigmh._unescape_js(blob)
-            raw = b64decode(unescaped, validate=True)
-            cipher = AES.new(PAGE_KEY, AES.MODE_CBC, raw[:16])
-            payload = json.loads(unpad(cipher.decrypt(raw[16:]), AES.block_size))
-        except Exception as exc:
-            raise ValueError("Cannot decrypt PIGMH chapter image list") from exc
-        if not isinstance(payload, dict):
-            raise ValueError("Unexpected PIGMH chapter payload")
-        if payload.get("host") not in SITE_HOSTS:
-            raise ValueError("Unexpected PIGMH chapter payload host")
-        if urlsplit(str(payload.get("chapter_url", ""))).path != urlsplit(chapter_url).path:
-            raise ValueError("PIGMH chapter payload does not match the chapter")
-        return payload
+        return decrypt_params(blob, chapter_url, SITE_HOSTS, PAGE_KEY)
 
     @staticmethod
     def _image_urls(payload: dict, chapter_url: str) -> list[str]:
-        urls = []
-        for href in payload.get("chapter_images") or []:
-            if not isinstance(href, str) or not href.strip():
-                raise ValueError("PIGMH chapter image URL missing")
-            url = urlsplit(urljoin(chapter_url, href))
-            host = url.hostname or ""
-            if url.scheme != "https" or not any(
-                host == domain or host.endswith("." + domain) for domain in IMAGE_DOMAINS
-            ):
-                raise ValueError("Unexpected PIGMH chapter image host")
-            urls.append(url.geturl())
-        if not urls:
-            raise ValueError("PIGMH chapter image list is empty")
-        return urls
+        return image_urls(payload, chapter_url, IMAGE_DOMAINS)
 
     @staticmethod
     def download_chapter(chapter_url: str, path: Path) -> str:

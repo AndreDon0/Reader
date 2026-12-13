@@ -1,6 +1,7 @@
 import logging
 from datetime import datetime, timezone
 from time import sleep
+from urllib.parse import urljoin
 
 from sqlalchemy.orm import Session, sessionmaker
 from models import Site, Language, SiteCheck
@@ -19,6 +20,9 @@ class BaseSite:
     chapter_suffix = ""
     # Fetch pages directly instead of through the VPN pool.
     direct = False
+    # Path probed by is_up() instead of the homepage, for sites whose
+    # homepage is WAF-blocked from this host.
+    health_path = ""
 
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self.session_factory = session_factory
@@ -37,8 +41,9 @@ class BaseSite:
         # The sites answer intermittently with connection errors and single
         # probes flap, so try a few times before declaring the site down.
         up = False
+        probe = urljoin(self.url, self.health_path) if self.health_path else self.url
         for attempt in range(1, 4):
-            response = request(self.url, timeout=10, direct=self.direct)
+            response = request(probe, timeout=10, direct=self.direct)
             up = response is not None and response.status_code == 200
             if response is not None:
                 response.close()

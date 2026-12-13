@@ -10,6 +10,7 @@ from sqlalchemy.orm import joinedload
 from config import FILES_PATH
 from database import SessionLocal
 from models import Book, Chapter
+from sites.kaixinman import Kaixinman
 from sites.novgo import Novgo
 from sites.uukan import Uukan
 
@@ -24,6 +25,8 @@ DOWNLOADERS = {
     "www.novgo.net": Novgo,
     "www.uukan.org": Uukan,
     "uukan.org": Uukan,
+    "www.kaixinman.com": Kaixinman,
+    "kaixinman.com": Kaixinman,
 }
 
 
