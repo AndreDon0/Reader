@@ -146,19 +146,80 @@ def test_download_chapter(tmp_path):
     assert_chapter_file(site, target)
 
 
+def _toc_fixture(entries: int, page_options: int, start: int = 1) -> str:
+    """A chapter-list page: `entries` chapters and a jump selector with `page_options` pages."""
+    dds = "".join(
+        f'<dd data-num="{start + i}">'
+        f'<a href="/chapter/abc123/c{start + i}.html" title="第{start + i}章">第{start + i}章</a></dd>'
+        for i in range(entries)
+    )
+    options = "".join(
+        f'<option value="/chapter/abc123/{page}.html">{page}</option>'
+        for page in range(1, page_options + 1)
+    )
+    return (
+        f"<html><body><div id=\"allchapter\"><dl>{dds}</dl></div>"
+        f'<select id="linkIndex">{options}</select></body></html>'
+    )
+
+
+def test_toc_whole_rejects_truncated_pages():
+    """A truncated list still carries entries; the jump selector exposes it."""
+    site = site_for(SITE)
+    assert site._toc_whole(BeautifulSoup(_toc_fixture(100, 13), "lxml"))
+    assert not site._toc_whole(BeautifulSoup(_toc_fixture(45, 13), "lxml"))
+    assert site._toc_whole(BeautifulSoup(_toc_fixture(45, 1), "lxml"))
+    assert not site._toc_whole(BeautifulSoup("<html><body></body></html>", "lxml"))
+
+
+def test_chapter_list_walks_every_page():
+    """Pages are parsed entry by entry; the selector advertises the remaining ones."""
+    site = site_for(SITE)
+    toc_url = f"{site.url}chapter/abc123.html"
+
+    page1 = BeautifulSoup(_toc_fixture(2, 2), "lxml")
+    entries = site._chapter_entries(page1, toc_url)
+    assert [url for url, _, _ in entries] == [
+        f"{site.url}chapter/abc123/c1.html",
+        f"{site.url}chapter/abc123/c2.html",
+    ]
+    assert [number for _, _, number in entries] == [1, 2]
+    assert site._toc_pages(page1, toc_url) == [(2, f"{site.url}chapter/abc123/2.html")]
+
+    page2 = BeautifulSoup(_toc_fixture(2, 2, start=3), "lxml")
+    more = site._chapter_entries(page2, f"{site.url}chapter/abc123/2.html")
+    assert [url for url, _, _ in more] == [
+        f"{site.url}chapter/abc123/c3.html",
+        f"{site.url}chapter/abc123/c4.html",
+    ]
+    assert [number for _, _, number in more] == [3, 4]
+
+    # Foreign and off-pattern option values must never become fetch targets.
+    polluted = BeautifulSoup(
+        '<select id="linkIndex">'
+        '<option value="https://evil.example/x/2.html">2</option>'
+        '<option value="/library/abc/2.html">2</option>'
+        '<option value="/chapter/abc123/2.html">2</option>'
+        '</select>',
+        "lxml",
+    )
+    assert site._toc_pages(polluted, toc_url) == [(2, f"{site.url}chapter/abc123/2.html")]
+
+
 def test_delete_book_and_redownload():
     site = site_for(SITE)
     book = quiet_book(site)
     if book is None:
         pytest.skip("no quiet book available for this site")
 
-    # UUKAN syncs chapters through a catalogue page; when the site currently
-    # drops that page, recreation could only ever be partial — skip instead.
+    # UUKAN syncs chapters through a catalogue page fetched via the VPN pool;
+    # when the site currently drops that page, recreation could only ever be
+    # partial — skip instead.
     book_id = book["url"].rsplit("/", 1)[-1]
     if book_id.endswith(".html"):
         book_id = book_id[:-5]
     toc_url = f"{site.url}chapter/{book_id}.html"
-    response = request(toc_url, timeout=20, direct=True)
+    response = request(toc_url, timeout=20)
     reachable = response is not None and response.status_code == 200
     if response is not None:
         response.close()

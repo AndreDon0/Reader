@@ -21,10 +21,14 @@ logger = logging.getLogger(__name__)
 HOSTS = {"www.uukan.org", "uukan.org"}
 BOOK_PATH = re.compile(r"/book/[A-Za-z0-9]+\.html$")
 CHAPTER_PATH = re.compile(r"/chapter/[A-Za-z0-9]+/[A-Za-z0-9]+\.html$")
+# Later pages of a book's chapter list: /chapter/<book>/<page>.html
+TOC_PAGE_PATH = re.compile(r"/chapter/[A-Za-z0-9]+/(\d+)\.html$")
 CATEGORY_PATH = re.compile(r"/library/[A-Za-z0-9]+\.html$")
 CATEGORY_PAGE_PATH = re.compile(r"/library/[A-Za-z0-9]+/(\d+)\.html$")
 FULL_PAGE_PATH = re.compile(r"/full/(\d+)\.html$")
 STATUS_MAP = {"连载中": BookStatus.ONGOING, "已完结": BookStatus.COMPLETED, "全本": BookStatus.COMPLETED}
+# Runaway guard: 60 pages x 500 chapters is far past any book on the site.
+MAX_TOC_PAGES = 60
 
 
 def _parse_number(name: str) -> int | None:
@@ -38,7 +42,9 @@ class Uukan(BaseSite):
     url = "https://www.uukan.org/"
     language = Language.CHINESE
     chapter_suffix = ""
-    # The site is reachable directly; the VPN pool is degraded on this host.
+    # Small pages are reachable directly; the VPN pool is degraded on this
+    # host. The chapter-list pages are the exception: Cloudflare truncates
+    # them on direct connections, so they go through the pool instead.
     direct = True
 
     def _valid(self, url: str, pattern: re.Pattern) -> bool:
@@ -247,20 +253,45 @@ class Uukan(BaseSite):
 
         self._sync_chapters(session, book, book_url, soup)
 
-    def _sync_chapters(self, session: Session, book: Book, book_url: str, book_soup) -> None:
-        book_id = book_url.rsplit("/", 1)[-1]
-        if book_id.endswith(".html"):
-            book_id = book_id[:-5]
-        toc_url = f"{self.url}chapter/{book_id}.html"
-        toc_soup = self._page(toc_url)
+    def _toc_soup(self, toc_url: str, attempts: int = 3):
+        """Fetch a chapter-list page through the VPN pool, retrying failures.
 
-        # (chapter_url, name, preferred_number)
-        items: list[tuple[str, str, int | None]] = []
-        for entry in toc_soup.select("#allchapter dd[data-num]"):
+        Cloudflare truncates these large pages on direct connections from
+        this host (the response stalls after a few kilobytes), so the pool
+        route is the only one that delivers them whole. Returns an empty
+        soup when every attempt fails.
+        """
+        soup = request_soup(toc_url, timeout=20, direct=False)
+        for attempt in range(2, attempts + 1):
+            if soup.select_one("#allchapter dd[data-num]") is not None:
+                return soup
+            logger.warning("Retrying %s (attempt %d of %d)", toc_url, attempt, attempts)
+            sleep(2 * (attempt - 1))
+            soup = request_soup(toc_url, timeout=20, direct=False)
+        return soup
+
+    @staticmethod
+    def _toc_whole(soup) -> bool:
+        """True when the first chapter-list page arrived complete.
+
+        A truncated page still carries entries, so compare them with what
+        the page's own jump selector advertises: a list spanning several
+        pages must arrive with its full first page; a single-page list only
+        needs one entry.
+        """
+        entries = soup.select("#allchapter dd[data-num]")
+        if not entries:
+            return False
+        return len(soup.select("#linkIndex option")) <= 1 or len(entries) >= 100
+
+    def _chapter_entries(self, soup, page_url: str) -> list[tuple[str, str, int | None]]:
+        """(chapter_url, name, number) for every chapter listed on one page."""
+        entries: list[tuple[str, str, int | None]] = []
+        for entry in soup.select("#allchapter dd[data-num]"):
             link = entry.find("a")
             if link is None or not link.get("href"):
                 continue
-            chapter_url = urljoin(toc_url, link["href"])
+            chapter_url = urljoin(page_url, link["href"])
             if not self._valid(chapter_url, CHAPTER_PATH):
                 continue
             name = link.get("title") or link.get_text(strip=True)
@@ -268,7 +299,57 @@ class Uukan(BaseSite):
                 number = int(entry["data-num"])
             except (KeyError, ValueError):
                 number = None
-            items.append((chapter_url, name, number))
+            entries.append((chapter_url, name, number))
+        return entries
+
+    def _toc_pages(self, toc_soup, toc_url: str) -> list[tuple[int, str]]:
+        """The remaining pages of the chapter list, as (number, url).
+
+        The jump selector advertises every page; page 1 is the page already
+        fetched. Pages beyond the runaway guard are skipped with a warning.
+        """
+        pages: dict[int, str] = {}
+        for option in toc_soup.select("#linkIndex option"):
+            page_url = urljoin(toc_url, option.get("value", ""))
+            if not self._valid(page_url, TOC_PAGE_PATH):
+                continue
+            number = int(TOC_PAGE_PATH.match(urlsplit(page_url).path)[1])
+            if number > MAX_TOC_PAGES:
+                logger.warning("UUKAN chapter list page %d exceeds the guard; skipping", number)
+                continue
+            if number > 1:
+                pages.setdefault(number, page_url)
+        return sorted(pages.items())
+
+    def _sync_chapters(self, session: Session, book: Book, book_url: str, book_soup) -> None:
+        book_id = book_url.rsplit("/", 1)[-1]
+        if book_id.endswith(".html"):
+            book_id = book_id[:-5]
+        toc_url = f"{self.url}chapter/{book_id}.html"
+
+        # (chapter_url, name, preferred_number)
+        items: list[tuple[str, str, int | None]] = []
+        toc_soup = self._toc_soup(toc_url)
+        if not self._toc_whole(toc_soup):
+            # Unreachable or truncated: the book keeps whatever it already
+            # has, and the next run fills the gap once the page arrives whole.
+            logger.warning("UUKAN chapter list unavailable for %s", book_url)
+        else:
+            items.extend(self._chapter_entries(toc_soup, toc_url))
+            pages = self._toc_pages(toc_soup, toc_url)
+            last_number = pages[-1][0] if pages else 1
+            for number, page_url in pages:
+                page_soup = self._toc_soup(page_url, attempts=2)
+                entries = self._chapter_entries(page_soup, page_url)
+                # Every page but the last must arrive whole; the last one
+                # carries the remainder of the list.
+                if len(entries) < (1 if number == last_number else 100):
+                    logger.warning(
+                        "UUKAN chapter list page %d incomplete (%d entries): %s",
+                        number, len(entries), page_url,
+                    )
+                    continue
+                items.extend(entries)
 
         # The book page also lists the newest chapters; for books with more
         # chapters than the catalogue window those are the only place they appear.
