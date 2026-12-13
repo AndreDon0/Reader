@@ -2,7 +2,7 @@
 {% macro chapter_nav(book, chapter, previous, following, chapters, position, page_count=0) -%}
 {% set control = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-[#d9e6e0] bg-white px-3 py-2 text-sm font-semibold text-teal-800 hover:bg-teal-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700' %}
 {% set popup_side = 'bottom-full mb-2' if position == 'bottom' else 'top-full mt-2' %}
-<nav aria-label="Chapter navigation"
+<nav aria-label="Chapter navigation" data-chapter-nav="{{ position }}"
      class="sticky {{ 'bottom-0 mt-4' if position == 'bottom' else 'top-0' }} z-30 mx-auto flex w-full max-w-3xl items-center justify-center gap-2 rounded-xl border border-[#d9e6e0] bg-white/95 px-3 py-2 backdrop-blur sm:gap-3">
     {% if previous %}
         <a href="/books/{{ book.id_book }}/chapters/{{ previous.id_chapter }}" rel="prev" aria-label="Previous chapter" class="{{ control }}">{{ icon("previous", 18) }}</a>

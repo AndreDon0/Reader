@@ -1,2 +1,17 @@
 @import "tailwindcss";
 @source "../../templates";
+
+/* Chapter bars slide away while reading and return when scrolling up. */
+[data-chapter-nav] {
+    transition: transform 250ms ease;
+}
+
+[data-chapter-nav="top"].nav-hidden {
+    transform: translateY(-100%);
+    pointer-events: none;
+}
+
+[data-chapter-nav="bottom"].nav-hidden {
+    transform: translateY(100%);
+    pointer-events: none;
+}

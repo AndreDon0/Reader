@@ -208,6 +208,9 @@
   .pointer-events-none {
     pointer-events: none;
   }
+  .invisible {
+    visibility: hidden;
+  }
   .sr-only {
     position: absolute;
     width: 1px;
@@ -383,6 +386,9 @@
   }
   .inline-flex {
     display: inline-flex;
+  }
+  .table {
+    display: table;
   }
   .aspect-\[4\/5\] {
     aspect-ratio: 4/5;
@@ -1339,6 +1345,17 @@
   .\[\&\:\:-webkit-details-marker\]\:hidden::-webkit-details-marker {
     display: none;
   }
+}
+[data-chapter-nav] {
+  transition: transform 250ms ease;
+}
+[data-chapter-nav="top"].nav-hidden {
+  transform: translateY(-100%);
+  pointer-events: none;
+}
+[data-chapter-nav="bottom"].nav-hidden {
+  transform: translateY(100%);
+  pointer-events: none;
 }
 @property --tw-translate-x {
   syntax: "*";

@@ -125,4 +125,28 @@
     }
 </script>
 {% endif %}
+<script>
+    // Hide the chapter bars while reading down the page; bring them back when
+    // scrolling up or reaching either end of the chapter, so navigation stays
+    // one small scroll away.
+    (() => {
+        const bars = [...document.querySelectorAll("[data-chapter-nav]")];
+        if (!bars.length) return;
+        let lastY = window.scrollY;
+        let hidden = false;
+        const setHidden = (value) => {
+            if (value === hidden) return;
+            hidden = value;
+            for (const bar of bars) bar.classList.toggle("nav-hidden", value);
+        };
+        window.addEventListener("scroll", () => {
+            const y = window.scrollY;
+            const goingUp = y < lastY - 2;
+            const atEnd = y <= 0 || y + window.innerHeight >= document.documentElement.scrollHeight - 80;
+            if (goingUp || atEnd) setHidden(false);
+            else if (y > lastY + 2) setHidden(true);
+            lastY = y;
+        }, {passive: true});
+    })();
+</script>
 {% endblock %}
