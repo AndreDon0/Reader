@@ -127,8 +127,9 @@
 {% endif %}
 <script>
     // Hide the chapter bars while reading down the page; bring them back when
-    // scrolling up or reaching either end of the chapter, so navigation stays
-    // one small scroll away.
+    // scrolling up or reaching the top, so navigation stays one small scroll
+    // away. Purely directional on purpose: a "near the bottom" check would read
+    // as "at end" much of the time on lazy-loaded comics and keep the bars up.
     (() => {
         const bars = [...document.querySelectorAll("[data-chapter-nav]")];
         if (!bars.length) return;
@@ -141,9 +142,7 @@
         };
         window.addEventListener("scroll", () => {
             const y = window.scrollY;
-            const goingUp = y < lastY - 2;
-            const atEnd = y <= 0 || y + window.innerHeight >= document.documentElement.scrollHeight - 80;
-            if (goingUp || atEnd) setHidden(false);
+            if (y <= 0 || y < lastY - 2) setHidden(false);
             else if (y > lastY + 2) setHidden(true);
             lastY = y;
         }, {passive: true});
