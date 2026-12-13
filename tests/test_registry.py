@@ -4,13 +4,12 @@ from urllib.parse import urlsplit
 
 from sites.downloads import DOWNLOADERS, can_download
 from sites.novgo import Novgo
-from sites.pigmh import Pigmh
 from sites.registry import SITE_CLASSES
 from sites.uukan import Uukan
 
 
 def test_registry_lists_every_source():
-    assert set(SITE_CLASSES) == {Novgo, Pigmh, Uukan}
+    assert set(SITE_CLASSES) == {Novgo, Uukan}
 
 
 def test_site_names_are_unique_and_fit_the_column():
