@@ -40,8 +40,8 @@ def _outbound(uri: str) -> dict:
 
     options = dict(parse_qsl(server.query))
     network = options.get("type", "tcp")
-    if network not in {"tcp", "raw", "grpc"}:
-        raise ValueError("Only TCP and gRPC VLESS transports are supported")
+    if network not in {"tcp", "raw", "grpc", "xhttp"}:
+        raise ValueError("Only TCP, gRPC and XHTTP VLESS transports are supported")
     if options.get("security") != "reality" or not options.get("pbk"):
         raise ValueError("Expected a VLESS + REALITY server with a public key")
     if options.get("headerType", "none") != "none":
@@ -62,6 +62,16 @@ def _outbound(uri: str) -> dict:
             "serviceName": options.get("serviceName", ""),
             "multiMode": options.get("mode") == "multi",
         }
+    if network == "xhttp":
+        # One invalid entry takes down the whole Xray process, so validate
+        # the mode before accepting it.
+        mode = options.get("mode", "auto")
+        if mode not in {"auto", "stream-one", "stream-up"}:
+            raise ValueError("Unsupported XHTTP mode in subscription")
+        xhttp = {"path": options.get("path", "/"), "mode": mode}
+        if options.get("host"):
+            xhttp["host"] = options["host"]
+        stream["xhttpSettings"] = xhttp
 
     return {
         "protocol": "vless",
