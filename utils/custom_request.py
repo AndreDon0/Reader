@@ -128,20 +128,23 @@ class _Tunnel:
         self.session = requests.Session()
         self.session.trust_env = False
         self.session.proxies = {"http": proxy, "https": proxy}
-        self.healthy = False
+        # Reachability is tracked per origin: one origin blackholing a route
+        # must not disable that route for every other origin.
+        self.origins: dict[str, bool] = {}
 
-    def check(self, url: str, timeout: float) -> str | None:
+    def check(self, origin: str, timeout: float) -> bool:
         response = None
         try:
-            response = self.session.request("GET", url, timeout=timeout)
-            response.raise_for_status()
-        except (requests.RequestException, OSError) as exc:
-            self.healthy = False
+            # Any answer proves the route reaches the origin; only connection
+            # failures mean the route itself is dead.
+            response = self.session.request("GET", f"{origin}/", timeout=timeout)
+        except (requests.RequestException, OSError):
+            self.origins[origin] = False
             self.session.close()
-            return type(exc).__name__
+            return False
         else:
-            self.healthy = True
-            return None
+            self.origins[origin] = True
+            return True
         finally:
             if response is not None:
                 response.close()
@@ -158,7 +161,7 @@ class _ServerPool:
         self.refresh_at = 0
         self.process = None
         self.resources = ExitStack()
-        self.checked = False
+        self.checked_origins: set[str] = set()
         self.next_tunnel = 0
         self.lock = RLock()
 
@@ -174,7 +177,7 @@ class _ServerPool:
             self.resources.close()
             self.resources = resources.pop_all()
         self.process, self.tunnels, self.servers = process, tunnels, servers
-        self.checked = False
+        self.checked_origins.clear()
         self.next_tunnel = 0
         logger.info("VPN started: %d persistent routes in one Xray process", len(tunnels))
 
@@ -201,45 +204,51 @@ class _ServerPool:
         if self.process is None or self.process.poll() is not None:
             self._start(self.servers)
 
-    def _check(self, url: str, timeout: float) -> int:
+    def _check(self, origin: str, timeout: float) -> int:
         started = time.monotonic()
         with ThreadPoolExecutor(max_workers=min(HEALTH_WORKERS, len(self.tunnels))) as executor:
-            results = list(executor.map(lambda tunnel: tunnel.check(url, timeout), self.tunnels))
-        self.checked = True
-        for index, failure in enumerate(results, start=1):
-            if failure:
-                logger.debug("VPN route %d health check failed (%s)", index, failure)
-        healthy = sum(tunnel.healthy for tunnel in self.tunnels)
-        logger.info("VPN health check: %d/%d routes working (%.1fs)",
-                    healthy, len(self.tunnels), time.monotonic() - started)
+            list(executor.map(lambda tunnel: tunnel.check(origin, timeout), self.tunnels))
+        self.checked_origins.add(origin)
+        for index, tunnel in enumerate(self.tunnels, start=1):
+            if not tunnel.origins.get(origin, False):
+                logger.debug("VPN route %d cannot reach %s", index, origin)
+        healthy = sum(tunnel.origins.get(origin, False) for tunnel in self.tunnels)
+        logger.info("VPN health check for %s: %d/%d routes working (%.1fs)",
+                    origin, healthy, len(self.tunnels), time.monotonic() - started)
         return healthy
 
     def check(self, url: str, timeout: float) -> int:
         with self.lock:
             self._ensure_started()
-            return self._check(url, timeout)
+            return self._check(_origin(url), timeout)
 
     def request(self, method: str, url: str, timeout, **kwargs):
         # Session objects are not shared between simultaneous health probes.
         # This lock also prevents a process refresh while a request is running.
         with self.lock:
             self._ensure_started()
-            if not self.checked:
-                origin = urlsplit(url)
-                self._check(f"{origin.scheme}://{origin.netloc}/", HEALTH_TIMEOUT)
-            candidates = [tunnel for tunnel in self.tunnels if tunnel.healthy]
+            origin = _origin(url)
+            if origin not in self.checked_origins:
+                self._check(origin, HEALTH_TIMEOUT)
+            candidates = [tunnel for tunnel in self.tunnels if tunnel.origins.get(origin, True)]
             if candidates:
                 offset = self.next_tunnel % len(candidates)
                 candidates = candidates[offset:] + candidates[:offset]
                 self.next_tunnel += 1
             for attempt, tunnel in enumerate(candidates, start=1):
                 try:
-                    return tunnel.session.request(method, url, timeout=timeout, **kwargs)
+                    response = tunnel.session.request(method, url, timeout=timeout, **kwargs)
+                    tunnel.origins[origin] = True
+                    return response
                 except (requests.RequestException, OSError) as exc:
-                    tunnel.healthy = False
+                    tunnel.origins[origin] = False
                     tunnel.session.close()
-                    logger.warning("VPN route attempt %d/%d failed (%s); disabled until next health check",
-                                   attempt, len(candidates), type(exc).__name__)
+                    logger.warning("VPN route attempt %d/%d failed for %s (%s); disabled until next health check",
+                                   attempt, len(candidates), origin, type(exc).__name__)
+            if candidates:
+                # Every route failed for this origin: let the next request probe
+                # it again, in case the block was temporary.
+                self.checked_origins.discard(origin)
             return None
 
     def close(self):
@@ -247,7 +256,14 @@ class _ServerPool:
             self.resources.close()
             self.process = None
             self.tunnels = []
-            self.checked = False
+            self.checked_origins.clear()
+
+
+def _origin(url: str) -> str:
+    """scheme://host[:port] identity used for per-origin route health."""
+    parts = urlsplit(url)
+    port = f":{parts.port}" if parts.port else ""
+    return f"{parts.scheme}://{parts.hostname or ''}{port}"
 
 
 def _server_pool(subscription_url: str, executable: str) -> _ServerPool:
@@ -358,12 +374,14 @@ def request(
 
     Subscription servers are refreshed every five minutes. check_vpn_pool()
     tests every route at the start of each worker cycle; standalone use probes
-    on first access too. Requests rotate through healthy routes, disabling any
-    failed route until the next check. If no working routes remain (or VPN
-    setup fails), log an error and try the local connection with environment
-    proxies disabled. Return None if that request also fails. HTTP error
-    responses are returned for the caller to inspect. Timeouts apply to each
-    attempt, rather than the entire operation.
+    on first access too. Route health is tracked per origin: each origin is
+    probed once, requests rotate through the routes that reach it, and routes
+    that fail are disabled for that origin until it is probed again — one
+    origin blackholing a route does not disable it for the others. If no
+    working routes remain (or VPN setup fails), log an error and try the local
+    connection with environment proxies disabled. Return None if that request
+    also fails. HTTP error responses are returned for the caller to inspect.
+    Timeouts apply to each attempt, rather than the entire operation.
 
     Example::
 
@@ -426,7 +444,7 @@ def check_vpn_pool(
     xray_path: str | None = None,
     timeout: float = HEALTH_TIMEOUT,
 ) -> int:
-    """Probe every tunnel through HTTPS; return the number of usable routes.
+    """Probe every tunnel against the URL's origin; return the number usable.
 
     Call once per worker cycle, including when no routes worked last time.
     Failed routes can recover here. Health probes never fall back to direct.
