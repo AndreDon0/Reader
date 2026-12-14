@@ -13,10 +13,8 @@ import json
 import logging
 import re
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from time import sleep
 from urllib.parse import urljoin, urlsplit
-from zipfile import ZipFile
 
 from bs4 import BeautifulSoup
 from curl_cffi import requests as cffi_requests
@@ -27,9 +25,8 @@ from tqdm import tqdm
 from models import Author, Book, BookStatus, BookType, Chapter, Language, Tag
 from sites.base_site import BaseSite
 from utils.bzcms import PAGE_KEY, PARAMS_SCRIPT, decrypt_params, image_urls
-from utils.cbz import image_suffix
+from utils.cbz import download_pages
 from utils.checkpoint import load_checkpoint, save_checkpoint
-from utils.custom_request import request
 from utils.db import get_or_create, transactional
 
 logger = logging.getLogger(__name__)
@@ -260,7 +257,7 @@ class Kaixinman(BaseSite):
         cache_chapter(session, chapter, chapter.book.site)
 
     @staticmethod
-    def download_chapter(chapter_url: str, path: Path) -> str:
+    def download_chapter(chapter_url: str, path: Path, on_progress=None) -> str:
         source = urlsplit(chapter_url)
         if (
             source.scheme not in {"http", "https"}
@@ -310,35 +307,9 @@ class Kaixinman(BaseSite):
             raise last_error
         urls = image_urls(payload, chapter_url, Kaixinman.IMAGE_DOMAINS)
 
-        # The image CDN is reachable without impersonation; plain requests it is.
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as temporary:
-            tmp_path = Path(temporary.name)
-        try:
-            with ZipFile(tmp_path, "w") as archive:
-                for number, url in enumerate(urls, start=1):
-                    image, status = None, None
-                    for attempt in range(2):
-                        response = request(url, timeout=20, direct=True)
-                        if response is None:
-                            continue
-                        with response:
-                            status = response.status_code
-                            if status == 200:
-                                image = response.content
-                        if image is not None or status not in (429, 500, 502, 503, 504):
-                            break
-                        sleep(2)
-                    if image is None:
-                        detail = f" (HTTP {status})" if status else ""
-                        raise ValueError(f"Could not download KAIXINMAN page {number}{detail}")
-                    suffix = image_suffix(image)
-                    if suffix is None:
-                        raise ValueError(f"Invalid image for KAIXINMAN page {number}")
-                    archive.writestr(f"{number:05d}{suffix}", image)
-            tmp_path.replace(path)
-        finally:
-            tmp_path.unlink(missing_ok=True)
+        # The image CDN is reachable without impersonation; the shared helper
+        # stages pages on disk and packs the archive when the last one lands.
+        download_pages(urls, path, "KAIXINMAN", on_progress)
         logger.debug("Chapter %s cached (%d pages)", chapter_url, len(urls))
         return str(payload.get("chapter_title", ""))
 

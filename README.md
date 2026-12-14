@@ -81,6 +81,10 @@ uv run pytest -m slow    # only the full catalog crawls (minutes, many requests)
 
 ## To do list
 
-- Add a marker how long does it take to load chapter, or better load chapter page by page and open it instantly first page was opened
-- Covers for novels don't visible. Check why
-- Make top and bottom for chapters generic, so they would stuck to screen and go away only after scrolling. Like in https://mangafire.to/. I can read without obstriction. And after a slight tap navigate on book and sight
+All items done on 2026-12-14; kept for reference.
+
+- [x] Chapter load marker / page-by-page opening — chapters download in the background: the page opens at once with a live progress panel (elapsed time, pages landed so far), comic pages stream in as they arrive, and a "Downloaded in Ns" marker follows the first load.
+- [x] Covers for novels — the thumbnail server blackholes this host's IP, and the VPN pool silently dropped 8 of 9 subscription entries (XHTTP transport), leaving one flaky route. The pool now parses XHTTP, so covers fetch and cache again.
+- [x] Chapter navigation — sticky top/bottom bars hide while scrolling down; a slight tap on the chapter toggles them; both bars carry a book-page link beside prev/Chapters/next.
+- [x] "Start reading" / "continue reading" — the book page offers both; continue resumes the last read chapter and restores the reading position.
+- [x] Download progress under chapters — the per-chapter download button starts a background job; a progress line under the chapter updates until it is cached.

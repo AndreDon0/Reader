@@ -15,7 +15,9 @@ from sqlalchemy.orm import joinedload
 from config import COVERS_PATH
 from database import SessionLocal
 from models import Book, Chapter, Followed, ReadChapter
-from sites.downloads import cache_book, cache_chapter, cached_file, can_download
+from sites.downloads import (cache_book, cached_file, can_download,
+                             download_chapter_job, download_status, download_statuses,
+                             staged_page, start_download)
 from utils.cbz import IMAGE_TYPES, image_suffix
 from utils.custom_request import request
 from web.auth import profile, same_origin, sign_in_required
@@ -57,7 +59,7 @@ def archive_pages(archive):
 
 
 @router.get("/books/{book_id}")
-def book_page(request: Request, book_id: int, order: Literal["asc", "desc"] = "asc", failed: bool = False):
+def book_page(request: Request, book_id: int, order: Literal["asc", "desc"] = "asc"):
     with SessionLocal() as session:
         book = get_book(session, book_id)
         site = book.site
@@ -66,9 +68,22 @@ def book_page(request: Request, book_id: int, order: Literal["asc", "desc"] = "a
         user = profile(request, session)
         saved = session.get(Followed, (user.id_user, book_id)) if user else None
         library_status = saved.status if saved else None
+        start_chapter = min(chapters, key=lambda chapter: chapter.number, default=None)
+        continue_chapter = None
+        if user and chapters:
+            continue_chapter = session.scalar(
+                select(Chapter)
+                .join(ReadChapter, ReadChapter.id_chapter == Chapter.id_chapter)
+                .where(Chapter.id_book == book_id, ReadChapter.id_user == user.id_user)
+                .order_by(ReadChapter.read_at.desc())
+                .limit(1)
+            )
+        chapter_ids = {chapter.id_chapter for chapter in chapters}
+        jobs = {known: status for known, status in download_statuses().items() if known in chapter_ids}
     return render(request, "book", book=book, site=site, chapters=chapters, order=order,
                   downloaded=downloaded, can_download=can_download(site), signed_in=user is not None,
-                  library_status=library_status, failed=failed)
+                  library_status=library_status, start_chapter=start_chapter,
+                  continue_chapter=continue_chapter, jobs=jobs)
 
 
 @router.post("/books/{book_id}/download")
@@ -89,25 +104,42 @@ def book_download(request: Request, background: BackgroundTasks, book_id: int,
 
 
 @router.post("/books/{book_id}/chapters/{chapter_id}/download")
-def chapter_download(request: Request, book_id: int, chapter_id: int,
+def chapter_download(request: Request, background: BackgroundTasks, book_id: int, chapter_id: int,
                      order: Literal["asc", "desc"] = Form("asc")):
     if not same_origin(request):
         raise HTTPException(403)
-    failed = False
-    try:
-        with SessionLocal.begin() as session:
-            if not profile(request, session):
-                return sign_in_required(request, target=f"/books/{book_id}")
-            chapter = get_chapter(session, book_id, chapter_id)
-            failed = cache_chapter(session, chapter, chapter.book.site) is None
-    except (OSError, ValueError):
-        logger.exception("Could not cache chapter %s", chapter_id)
-        failed = True
-    return RedirectResponse(f"/books/{book_id}?order={order}&failed={int(failed)}#chapter-{chapter_id}", status_code=303)
+    started = False
+    with SessionLocal() as session:
+        if not profile(request, session):
+            return sign_in_required(request, target=f"/books/{book_id}")
+        chapter = get_chapter(session, book_id, chapter_id)
+        site = chapter.book.site
+        if cached_file(chapter, site.id_site) is None and can_download(site):
+            started = start_download(chapter_id)
+    if started:
+        background.add_task(download_chapter_job, chapter_id)
+    return RedirectResponse(f"/books/{book_id}?order={order}#chapter-{chapter_id}", status_code=303)
+
+
+@router.get("/books/{book_id}/chapters/{chapter_id}/download-status")
+def chapter_download_status(book_id: int, chapter_id: int):
+    """Live progress of a background chapter download, for polling readers."""
+    with SessionLocal() as session:
+        chapter = get_chapter(session, book_id, chapter_id)
+        site = chapter.book.site
+    status = download_status(chapter_id)
+    if status is None:
+        status = {
+            "state": "ready" if cached_file(chapter, site.id_site) else "unknown",
+            "elapsed": 0.0,
+            "pages_done": 0,
+            "pages_total": None,
+        }
+    return status
 
 
 @router.get("/books/{book_id}/chapters/{chapter_id}")
-def chapter_page(request: Request, book_id: int, chapter_id: int):
+def chapter_page(request: Request, background: BackgroundTasks, book_id: int, chapter_id: int):
     with SessionLocal() as session:
         chapter = get_chapter(session, book_id, chapter_id)
         book = chapter.book
@@ -118,30 +150,44 @@ def chapter_page(request: Request, book_id: int, chapter_id: int):
             raise HTTPException(404, "Chapter unavailable")
         previous = chapters[index - 1] if index else None
         following = chapters[index + 1] if index + 1 < len(chapters) else None
+        path = cached_file(chapter, site.id_site)
+        downloading = False
+        if path is None and can_download(site):
+            # Download in the background: the page opens at once with a progress
+            # panel, comic pages stream in as they land, and the reader reloads
+            # into the cached chapter when the download finishes.
+            if start_download(chapter_id):
+                background.add_task(download_chapter_job, chapter_id)
+            downloading = True
         content, page_count, progress = "", 0, None
-        try:
-            path = cache_chapter(session, chapter, site)
-            if path and path.suffix.lower() == ".cbz":
-                with ZipFile(path) as archive:
-                    page_count = len(archive_pages(archive))
-            elif path:
-                content = path.read_text(encoding="utf-8-sig").strip()
-                heading, separator, body = content.partition("\n\n")
-                if separator and heading == chapter.name:
-                    content = body
-            if (content or page_count) and (user := profile(request, session)):
-                seen = insert(ReadChapter).values(id_user=user.id_user, id_chapter=chapter_id)
-                stopped_at = session.scalar(seen.on_conflict_do_update(
-                    index_elements=[ReadChapter.id_user, ReadChapter.id_chapter], set_={"read_at": func.now()}
-                ).returning(ReadChapter.stopped_at))
-                progress = max(0, min(stopped_at, 1)) if isfinite(stopped_at) else 0
-            session.commit()
-        except (BadZipFile, OSError, ValueError):
-            session.rollback()
-            logger.exception("Could not open chapter %s", chapter_id)
+        if not downloading:
+            try:
+                if path and path.suffix.lower() == ".cbz":
+                    with ZipFile(path) as archive:
+                        page_count = len(archive_pages(archive))
+                elif path:
+                    content = path.read_text(encoding="utf-8-sig").strip()
+                    heading, separator, body = content.partition("\n\n")
+                    if separator and heading == chapter.name:
+                        content = body
+                if (content or page_count) and (user := profile(request, session)):
+                    seen = insert(ReadChapter).values(id_user=user.id_user, id_chapter=chapter_id)
+                    stopped_at = session.scalar(seen.on_conflict_do_update(
+                        index_elements=[ReadChapter.id_user, ReadChapter.id_chapter], set_={"read_at": func.now()}
+                    ).returning(ReadChapter.stopped_at))
+                    progress = max(0, min(stopped_at, 1)) if isfinite(stopped_at) else 0
+                session.commit()
+            except (BadZipFile, OSError, ValueError):
+                session.rollback()
+                logger.exception("Could not open chapter %s", chapter_id)
+        load_seconds = None
+        if path is not None:
+            status = download_status(chapter_id)
+            if status and status["state"] == "ready":
+                load_seconds = status["elapsed"]
         return render(request, "chapter", book=book, site=site, chapter=chapter, content=content,
                       page_count=page_count, chapters=chapters, previous=previous, following=following,
-                      progress=progress)
+                      progress=progress, downloading=downloading, load_seconds=load_seconds)
 
 
 @router.post("/books/{book_id}/chapters/{chapter_id}/progress", status_code=204)
@@ -170,6 +216,7 @@ def chapter_image(book_id: int, chapter_id: int, page: int):
     with SessionLocal() as session:
         chapter = get_chapter(session, book_id, chapter_id)
         path = cached_file(chapter, chapter.book.id_site)
+        staged = staged_page(chapter, chapter.book.id_site, page)
     if path and path.suffix.lower() == ".cbz":
         try:
             with ZipFile(path) as archive:
@@ -180,6 +227,16 @@ def chapter_image(book_id: int, chapter_id: int, page: int):
                         return Response(data, media_type=IMAGE_TYPES[suffix], headers={"X-Content-Type-Options": "nosniff"})
         except (BadZipFile, OSError, RuntimeError):
             logger.exception("Could not open image %s of chapter %s", page, chapter_id)
+    if staged is not None:
+        # Pages served straight from the staging directory while the chapter
+        # archive is still downloading — this is what makes the first pages
+        # openable before the whole chapter is here.
+        try:
+            data = staged.read_bytes()
+        except OSError:
+            data = b""
+        if suffix := image_suffix(data):
+            return Response(data, media_type=IMAGE_TYPES[suffix], headers={"X-Content-Type-Options": "nosniff"})
     raise HTTPException(404, "Page unavailable")
 
 

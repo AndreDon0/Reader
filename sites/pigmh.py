@@ -2,10 +2,8 @@ import json
 import logging
 import re
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from time import sleep
 from urllib.parse import urljoin, urlsplit
-from zipfile import ZipFile
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -14,9 +12,9 @@ from tqdm import tqdm
 from models import Author, Book, BookStatus, BookType, Chapter, Language, Tag
 from sites.base_site import BaseSite
 from utils.bzcms import PAGE_KEY, PARAMS_SCRIPT, decrypt_params, image_urls
-from utils.cbz import image_suffix
+from utils.cbz import download_pages
 from utils.checkpoint import load_checkpoint, save_checkpoint
-from utils.custom_request import request, request_soup
+from utils.custom_request import request_soup
 from utils.db import get_or_create, transactional
 
 logger = logging.getLogger(__name__)
@@ -243,7 +241,7 @@ class Pigmh(BaseSite):
         return image_urls(payload, chapter_url, IMAGE_DOMAINS)
 
     @staticmethod
-    def download_chapter(chapter_url: str, path: Path) -> str:
+    def download_chapter(chapter_url: str, path: Path, on_progress=None) -> str:
         source = urlsplit(chapter_url)
         if (
             source.scheme not in {"http", "https"}
@@ -278,34 +276,7 @@ class Pigmh(BaseSite):
             raise last_error
         urls = Pigmh._image_urls(payload, chapter_url)
 
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as temporary:
-            tmp_path = Path(temporary.name)
-        try:
-            with ZipFile(tmp_path, "w") as archive:
-                for number, url in enumerate(urls, start=1):
-                    image, status = None, None
-                    for attempt in range(2):
-                        response = request(url, timeout=20, direct=True)
-                        if response is None:
-                            continue
-                        with response:
-                            status = response.status_code
-                            if status == 200:
-                                image = response.content
-                        if image is not None or status not in (429, 500, 502, 503, 504):
-                            break
-                        sleep(2)
-                    if image is None:
-                        detail = f" (HTTP {status})" if status else ""
-                        raise ValueError(f"Could not download PIGMH page {number}{detail}")
-                    suffix = image_suffix(image)
-                    if suffix is None:
-                        raise ValueError(f"Invalid image for PIGMH page {number}")
-                    archive.writestr(f"{number:05d}{suffix}", image)
-            tmp_path.replace(path)
-        finally:
-            tmp_path.unlink(missing_ok=True)
+        download_pages(urls, path, "PIGMH", on_progress)
         logger.debug("Chapter %s cached (%d pages)", chapter_url, len(urls))
         return str(payload.get("chapter_title", ""))
 

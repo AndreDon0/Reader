@@ -401,7 +401,8 @@ class Uukan(BaseSite):
         cache_chapter(session, chapter, chapter.book.site)
 
     @staticmethod
-    def download_chapter(chapter_url: str, path: Path) -> str:
+    def download_chapter(chapter_url: str, path: Path, on_progress=None) -> str:
+        # Text chapters arrive as one piece, so there are no page events to report.
         parts = urlsplit(chapter_url)
         if (
             parts.scheme not in {"http", "https"}

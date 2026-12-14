@@ -4,6 +4,7 @@
 {% block title %}{{ book.title }} · Reader{% endblock %}
 {% block content %}
 {% set button = 'inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-[#d9e6e0] bg-white px-3 py-2 text-sm font-semibold text-teal-800 hover:bg-teal-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700' %}
+{% set primary = 'inline-flex min-h-9 items-center justify-center gap-2 rounded-lg bg-teal-700 px-3 py-2 text-sm font-semibold text-white hover:bg-teal-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700' %}
 {% set return_to = request.url.path ~ ('?' ~ request.url.query if request.url.query else '') %}
 <div class="mx-auto max-w-5xl">
     <section class="grid grid-cols-[112px_minmax(0,1fr)] items-start gap-x-4 gap-y-5 sm:grid-cols-[200px_minmax(0,1fr)] sm:gap-x-8">
@@ -22,6 +23,13 @@
                 <h1 class="mt-1 font-[family-name:var(--font-reader-display)] text-4xl leading-none wrap-break-word sm:text-6xl">{{ book.title }}</h1>
             </div>
             <div class="flex flex-wrap items-center gap-2">
+                {% if continue_chapter %}
+                    <a href="/books/{{ book.id_book }}/chapters/{{ continue_chapter.id_chapter }}" class="{{ primary }}">{{ icon("next", 16) }} Continue reading</a>
+                {% endif %}
+                {% if start_chapter %}
+                    <a href="/books/{{ book.id_book }}/chapters/{{ start_chapter.id_chapter }}"
+                       class="{{ primary if not continue_chapter else button }}">{{ icon("book", 16) }} Start reading</a>
+                {% endif %}
                 {% if signed_in %}
                     {{ library_control(book, library_status, return_to, statuses) }}
                 {% else %}
@@ -73,19 +81,35 @@
                    aria-label="Switch to {{ 'last' if order == 'asc' else 'first' }} chapter first">{{ 'First chapter first' if order == 'asc' else 'Last chapter first' }} {{ icon("chevron", 14) }}</a>
             {% endif %}
         </div>
-        {% if failed %}<p role="alert" class="border-b border-[#d9e6e0] bg-red-50 px-5 py-3 text-sm text-red-800">Could not download the chapter. Try again.</p>{% endif %}
         {% if chapters %}
+            {% set jobs = jobs|default({}) %}
             <ol class="divide-y divide-[#d9e6e0]">
                 {% for chapter in chapters %}
-                    <li id="chapter-{{ chapter.id_chapter }}" class="flex items-center justify-between gap-3 px-5 py-2.5 sm:px-6">
-                        <a href="/books/{{ book.id_book }}/chapters/{{ chapter.id_chapter }}" class="min-w-0 grow rounded-sm py-1 font-medium wrap-break-word hover:text-teal-800 hover:underline focus-visible:outline-2 focus-visible:outline-teal-700">{{ chapter.name or 'Chapter ' ~ chapter.number }}</a>
-                        {% if chapter.id_chapter in downloaded %}
-                            <span title="Cached" aria-label="Cached" class="grid size-9 shrink-0 place-items-center text-teal-700">{{ icon("check", 17) }}</span>
-                        {% elif signed_in and can_download %}
-                            <form action="/books/{{ book.id_book }}/chapters/{{ chapter.id_chapter }}/download" method="post" class="shrink-0">
-                                <input type="hidden" name="order" value="{{ order }}">
-                                <button aria-label="Download {{ chapter.name or 'chapter ' ~ chapter.number }}" title="Download chapter" class="{{ button }} cursor-pointer">{{ icon("download", 16) }}</button>
-                            </form>
+                    {% set job = jobs.get(chapter.id_chapter) if chapter.id_chapter not in downloaded else none %}
+                    <li id="chapter-{{ chapter.id_chapter }}" class="px-5 py-2.5 sm:px-6">
+                        <div class="flex items-center justify-between gap-3">
+                            <a href="/books/{{ book.id_book }}/chapters/{{ chapter.id_chapter }}" class="min-w-0 grow rounded-sm py-1 font-medium wrap-break-word hover:text-teal-800 hover:underline focus-visible:outline-2 focus-visible:outline-teal-700">{{ chapter.name or 'Chapter ' ~ chapter.number }}</a>
+                            {% if chapter.id_chapter in downloaded %}
+                                <span title="Cached" aria-label="Cached" class="grid size-9 shrink-0 place-items-center text-teal-700">{{ icon("check", 17) }}</span>
+                            {% elif signed_in and can_download %}
+                                <div class="flex shrink-0 items-center gap-2">
+                                    <form data-download-form {% if job %}hidden{% endif %} action="/books/{{ book.id_book }}/chapters/{{ chapter.id_chapter }}/download" method="post">
+                                        <input type="hidden" name="order" value="{{ order }}">
+                                        <button aria-label="Download {{ chapter.name or 'chapter ' ~ chapter.number }}" title="Download chapter" class="{{ button }} cursor-pointer">{{ icon("download", 16) }}</button>
+                                    </form>
+                                    {% if job %}
+                                        <span data-cached hidden title="Cached" aria-label="Cached" class="grid size-9 place-items-center text-teal-700">{{ icon("check", 17) }}</span>
+                                        <span data-failed hidden class="text-xs font-semibold text-red-700">Download failed</span>
+                                    {% endif %}
+                                </div>
+                            {% endif %}
+                        </div>
+                        {% if job %}
+                            <p data-download-progress data-status-url="/books/{{ book.id_book }}/chapters/{{ chapter.id_chapter }}/download-status"
+                               class="mt-1 flex items-center gap-2 text-xs text-[#4d6661]">
+                                <span class="inline-block size-3 animate-spin rounded-full border-2 border-teal-200 border-t-teal-700" aria-hidden="true"></span>
+                                <span data-download-label>Downloading…</span>
+                            </p>
                         {% endif %}
                     </li>
                 {% endfor %}
@@ -95,4 +119,46 @@
         {% endif %}
     </section>
 </div>
+{% endblock %}
+{% block scripts %}
+{% if jobs %}
+<script>
+    // Update each downloading chapter row in place; no reload, so the reader
+    // keeps their place in the list while the download runs.
+    (() => {
+        const rows = [...document.querySelectorAll("[data-download-progress]")];
+        if (!rows.length) return;
+        const poll = async (row) => {
+            let status;
+            try {
+                const response = await fetch(row.dataset.statusUrl);
+                status = await response.json();
+            } catch {
+                setTimeout(() => poll(row), 4000);
+                return;
+            }
+            if (status.state === "downloading") {
+                const pages = status.pages_total ? ` · ${status.pages_done}/${status.pages_total} pages` : "";
+                row.querySelector("[data-download-label]").textContent = `Downloading${pages} · ${Math.round(status.elapsed)}s`;
+                setTimeout(() => poll(row), 1500);
+                return;
+            }
+            row.remove();
+            const item = row.closest("li");
+            const form = item.querySelector("[data-download-form]");
+            const cached = item.querySelector("[data-cached]");
+            const failed = item.querySelector("[data-failed]");
+            if (status.state === "ready") {
+                if (form) form.hidden = true;
+                if (failed) failed.hidden = true;
+                if (cached) cached.hidden = false;
+            } else {
+                if (form) form.hidden = false;
+                if (failed) failed.hidden = false;
+            }
+        };
+        rows.forEach(poll);
+    })();
+</script>
+{% endif %}
 {% endblock %}

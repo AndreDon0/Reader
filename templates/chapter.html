@@ -9,10 +9,23 @@
         <a href="/books/{{ book.id_book }}" class="font-semibold wrap-break-word text-teal-800 hover:underline">{{ book.title }}</a><span aria-hidden="true">/</span>
         <h1 aria-current="page" class="font-semibold wrap-break-word text-[#102927]">{{ chapter.name or 'Chapter ' ~ chapter.number }}</h1>
     </nav>
+    {% if load_seconds %}
+    <p class="mt-1 text-xs text-[#4d6661]">Downloaded in {{ load_seconds|round|int }}s</p>
+    {% endif %}
     <div class="mt-5">
         {{ chapter_nav(book, chapter, previous, following, chapters, "top") }}
         <article id="chapter-content" class="mx-auto mt-4 max-w-3xl overflow-hidden rounded-2xl border border-[#d9e6e0] bg-white">
-            {% if content %}
+            {% if downloading %}
+            <div data-chapter-download class="px-6 py-10 text-center">
+                <span data-download-spinner class="inline-block size-5 animate-spin rounded-full border-2 border-teal-200 border-t-teal-700" aria-hidden="true"></span>
+                <p data-download-heading class="mt-3 text-sm font-semibold">Downloading chapter…</p>
+                <p data-download-label class="mt-1 text-xs tabular-nums text-[#4d6661]">Starting…</p>
+                <p data-download-failed hidden class="mt-3 text-sm font-semibold text-red-700">
+                    <a href="{{ request.url.path }}" class="underline">Try again</a>
+                </p>
+            </div>
+            <div data-live-pages></div>
+            {% elif content %}
                 <div class="px-5 py-7 text-[17px] leading-[1.85] whitespace-pre-wrap wrap-break-word sm:px-10">{{ content }}</div>
             {% elif page_count %}
                 {% for page in range(1, page_count + 1) %}
@@ -106,6 +119,57 @@
     });
 </script>
 {% endif %}
+{% if downloading %}
+<script>
+    // Poll the download while the chapter is still arriving: comic pages
+    // appear one by one as they land, and the finished chapter takes over
+    // with a reload into the cached version.
+    (() => {
+        const statusUrl = {{ ("/books/" ~ book.id_book ~ "/chapters/" ~ chapter.id_chapter ~ "/download-status")|tojson }};
+        const pagesBase = {{ ("/books/" ~ book.id_book ~ "/chapters/" ~ chapter.id_chapter ~ "/pages/")|tojson }};
+        const spinner = document.querySelector("[data-download-spinner]");
+        const heading = document.querySelector("[data-download-heading]");
+        const label = document.querySelector("[data-download-label]");
+        const failed = document.querySelector("[data-download-failed]");
+        const live = document.querySelector("[data-live-pages]");
+        let shown = 0;
+        const poll = async () => {
+            let status;
+            try {
+                const response = await fetch(statusUrl);
+                status = await response.json();
+            } catch {
+                setTimeout(poll, 3000);
+                return;
+            }
+            if (status.state === "failed") {
+                spinner.hidden = true;
+                label.hidden = true;
+                heading.textContent = "Could not download the chapter.";
+                failed.hidden = false;
+                return;
+            }
+            const pages = status.pages_total ? ` · ${status.pages_done}/${status.pages_total} pages` : "";
+            label.textContent = `Downloading${pages} · ${Math.round(status.elapsed)}s`;
+            while (shown < status.pages_done) {
+                shown += 1;
+                const image = document.createElement("img");
+                image.src = `${pagesBase}${shown}`;
+                image.alt = `Page ${shown}`;
+                image.decoding = "async";
+                image.className = "mx-auto block h-auto w-full";
+                live.appendChild(image);
+            }
+            if (status.state === "ready") {
+                setTimeout(() => location.reload(), 400);
+                return;
+            }
+            setTimeout(poll, 1200);
+        };
+        poll();
+    })();
+</script>
+{% endif %}
 {% if page_count %}
 <script>
     const indicator = document.querySelector("[data-page-indicator]");
@@ -127,9 +191,10 @@
 {% endif %}
 <script>
     // Hide the chapter bars while reading down the page; bring them back when
-    // scrolling up or reaching the top, so navigation stays one small scroll
-    // away. Purely directional on purpose: a "near the bottom" check would read
-    // as "at end" much of the time on lazy-loaded comics and keep the bars up.
+    // scrolling up, reaching the top, or tapping the chapter itself, so
+    // navigation stays one small gesture away. Purely directional on purpose:
+    // a "near the bottom" check would read as "at end" much of the time on
+    // lazy-loaded comics and keep the bars up.
     (() => {
         const bars = [...document.querySelectorAll("[data-chapter-nav]")];
         if (!bars.length) return;
@@ -146,6 +211,15 @@
             else if (y > lastY + 2) setHidden(true);
             lastY = y;
         }, {passive: true});
+        const article = document.getElementById("chapter-content");
+        if (article) {
+            article.addEventListener("click", (event) => {
+                if (event.target.closest("a, button, summary, input, select, textarea, details")) return;
+                const selection = window.getSelection();
+                if (selection && !selection.isCollapsed) return;
+                setHidden(!hidden);
+            });
+        }
     })();
 </script>
 {% endblock %}

@@ -1,4 +1,7 @@
 import logging
+import threading
+import time
+from collections.abc import Callable
 from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
 from stat import S_ISREG
@@ -14,10 +17,94 @@ from sites.kaixinman import Kaixinman
 from sites.novgo import Novgo
 from sites.pigmh import Pigmh
 from sites.uukan import Uukan
+from utils.cbz import IMAGE_TYPES
 
 logger = logging.getLogger(__name__)
 LEGACY_CACHE = Path(__file__).resolve().parents[1] / "data"
 CHAPTER_LOCK = 0x524452
+
+# In-memory progress of downloads started by the web app (single process:
+# `fastapi run` serves one worker). Finished jobs stay briefly so the reader
+# can see how long a chapter took to load.
+_DOWNLOADS: dict[int, dict] = {}
+_DOWNLOADS_LOCK = threading.Lock()
+_DOWNLOAD_MEMORY_SECONDS = 600
+
+
+def start_download(chapter_id: int) -> bool:
+    """Claim a chapter for a background download; False while one is running."""
+    with _DOWNLOADS_LOCK:
+        job = _DOWNLOADS.get(chapter_id)
+        if job is not None and job["state"] == "downloading":
+            return False
+        now = time.monotonic()
+        _DOWNLOADS[chapter_id] = {
+            "state": "downloading", "started": now, "finished": None,
+            "pages_done": 0, "pages_total": None,
+        }
+        stale = [
+            known for known, entry in _DOWNLOADS.items()
+            if entry["state"] != "downloading"
+            and now - entry["finished"] > _DOWNLOAD_MEMORY_SECONDS
+        ]
+        for known in stale:
+            del _DOWNLOADS[known]
+        return True
+
+
+def report_progress(chapter_id: int, pages_done: int, pages_total: int) -> None:
+    with _DOWNLOADS_LOCK:
+        job = _DOWNLOADS.get(chapter_id)
+        if job is not None and job["state"] == "downloading":
+            job["pages_done"] = pages_done
+            job["pages_total"] = pages_total
+
+
+def finish_download(chapter_id: int, failed: bool = False) -> None:
+    with _DOWNLOADS_LOCK:
+        job = _DOWNLOADS.get(chapter_id)
+        if job is not None:
+            job["state"] = "failed" if failed else "ready"
+            job["finished"] = time.monotonic()
+
+
+def _snapshot(job: dict) -> dict:
+    end = job["finished"] or time.monotonic()
+    return {
+        "state": job["state"],
+        "elapsed": round(end - job["started"], 1),
+        "pages_done": job["pages_done"],
+        "pages_total": job["pages_total"],
+    }
+
+
+def download_status(chapter_id: int) -> dict | None:
+    """Progress snapshot for polling readers, or None when nothing is known."""
+    with _DOWNLOADS_LOCK:
+        job = _DOWNLOADS.get(chapter_id)
+        return _snapshot(job) if job is not None else None
+
+
+def download_statuses() -> dict[int, dict]:
+    with _DOWNLOADS_LOCK:
+        return {chapter_id: _snapshot(job) for chapter_id, job in _DOWNLOADS.items()}
+
+
+def staging_dir(chapter, site_id) -> Path:
+    """Directory comic pages land in while the chapter archive is downloading.
+
+    Must stay in sync with the downloaders, which derive the same name from
+    the final chapter path (`path.with_suffix(".partial")`).
+    """
+    return (FILES_PATH / chapter_location(chapter, site_id)).with_suffix(".partial")
+
+
+def staged_page(chapter, site_id, page: int) -> Path | None:
+    """A page file that already landed while the chapter archive is downloading."""
+    for member in sorted(staging_dir(chapter, site_id).glob(f"{page:05d}.*")):
+        if member.suffix.lower() in IMAGE_TYPES:
+            return member
+    return None
 
 DOWNLOADERS = {
     "novgo.net": Novgo,
@@ -60,7 +147,7 @@ def cached_file(chapter, site_id):
     return None
 
 
-def cache_chapter(session, chapter, site):
+def cache_chapter(session, chapter, site, on_progress: Callable[[int, int], None] | None = None):
     if path := cached_file(chapter, site.id_site):
         return path
     downloader = DOWNLOADERS.get(urlsplit(site.url).hostname)
@@ -75,10 +162,28 @@ def cache_chapter(session, chapter, site):
     path = (root / relative).resolve()
     if not path.is_relative_to(root):
         raise ValueError("Chapter cache path is outside the storage directory")
-    if name := downloader.download_chapter(chapter.url, path):
+    if name := downloader.download_chapter(chapter.url, path, on_progress):
         chapter.name = name
     chapter.file_path = str(relative)
     return path
+
+
+def download_chapter_job(chapter_id: int) -> None:
+    """Cache one chapter outside the request cycle, keeping the registry current."""
+    try:
+        with SessionLocal.begin() as session:
+            chapter = session.get(Chapter, chapter_id)
+            if chapter is None:
+                finish_download(chapter_id, failed=True)
+                return
+            path = cache_chapter(
+                session, chapter, chapter.book.site,
+                on_progress=lambda done, total: report_progress(chapter_id, done, total),
+            )
+        finish_download(chapter_id, failed=path is None)
+    except Exception:
+        logger.exception("Could not cache chapter %s", chapter_id)
+        finish_download(chapter_id, failed=True)
 
 
 def cache_book(book_id):

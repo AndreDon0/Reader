@@ -173,7 +173,8 @@ class Novgo(BaseSite):
         cache_chapter(session, chapter, chapter.book.site)
 
     @staticmethod
-    def download_chapter(chapter_url: str, path: Path) -> str:
+    def download_chapter(chapter_url: str, path: Path, on_progress=None) -> str:
+        # Text chapters arrive as one piece, so there are no page events to report.
         source = urlsplit(chapter_url)
         if source.scheme not in {"http", "https"} or source.hostname not in {"novgo.net", "www.novgo.net"}:
             raise ValueError("Unexpected NOVGO chapter URL")
