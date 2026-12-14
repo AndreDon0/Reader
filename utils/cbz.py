@@ -34,13 +34,17 @@ def image_suffix(data: bytes) -> str | None:
 
 
 def download_pages(urls: list[str], path: Path, site_name: str,
-                   on_progress: Callable[[int, int], None] | None = None) -> None:
+                   on_progress: Callable[[int, int], None] | None = None,
+                   direct: bool = True) -> None:
     """Fetch chapter pages one by one, then pack them into the archive at `path`.
 
     Pages land on disk in a staging directory first — `path.with_suffix(".partial")`,
     the same name sites.downloads.staging_dir() derives — so the reader can open
     pages while the rest of the chapter is still downloading. `path` itself only
     appears once every page has arrived.
+
+    Set direct=False to fetch the images through the VPN pool — some image CDNs
+    (guazicdn, kkwebtoon) refuse direct connections from this host.
     """
     staging = path.with_suffix(".partial")
     rmtree(staging, ignore_errors=True)
@@ -48,17 +52,18 @@ def download_pages(urls: list[str], path: Path, site_name: str,
     try:
         for number, url in enumerate(urls, start=1):
             image, status = None, None
-            for attempt in range(2):
-                response = request(url, timeout=20, direct=True)
+            for attempt in range(3):
+                if attempt:
+                    sleep(2 * attempt)
+                response = request(url, timeout=20, direct=direct)
                 if response is None:
                     continue
                 with response:
                     status = response.status_code
                     if status == 200:
                         image = response.content
-                if image is not None or status not in (429, 500, 502, 503, 504):
+                if image is not None or status not in (403, 429, 500, 502, 503, 504):
                     break
-                sleep(2)
             if image is None:
                 detail = f" (HTTP {status})" if status else ""
                 raise ValueError(f"Could not download {site_name} page {number}{detail}")

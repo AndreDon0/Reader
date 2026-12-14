@@ -13,7 +13,10 @@ from sqlalchemy.orm import joinedload
 from config import FILES_PATH
 from database import SessionLocal
 from models import Book, Chapter
+from sites.baozi import Doubaomanhua, Nicemh
+from sites.guazimanhua import Guazimanhua
 from sites.kaixinman import Kaixinman
+from sites.kkwebtoon import Kkwebtoon
 from sites.novgo import Novgo
 from sites.pigmh import Pigmh
 from sites.uukan import Uukan
@@ -115,6 +118,14 @@ DOWNLOADERS = {
     "uukan.org": Uukan,
     "www.kaixinman.com": Kaixinman,
     "kaixinman.com": Kaixinman,
+    "www.guazimanhua.com": Guazimanhua,
+    "guazimanhua.com": Guazimanhua,
+    "kkwebtoon.com": Kkwebtoon,
+    "www.kkwebtoon.com": Kkwebtoon,
+    "www.nicemh.com": Nicemh,
+    "nicemh.com": Nicemh,
+    "doubaomanhua.com": Doubaomanhua,
+    "www.doubaomanhua.com": Doubaomanhua,
 }
 
 
