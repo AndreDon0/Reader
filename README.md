@@ -88,3 +88,7 @@ All items done on 2026-12-14; kept for reference.
 - [x] Chapter navigation — sticky top/bottom bars hide while scrolling down; a slight tap on the chapter toggles them; both bars carry a book-page link beside prev/Chapters/next.
 - [x] "Start reading" / "continue reading" — the book page offers both; continue resumes the last read chapter and restores the reading position.
 - [x] Download progress under chapters — the per-chapter download button starts a background job; a progress line under the chapter updates until it is cached.
+- Slow load of main screen
+- If I reload the site it should land on the same place in chapter what I read. Not in the start of it so I needed to scroll
+- Move anything that will be better to live in db to db, and leave everithing what is not sutable in db in python hard code, or PC's files
+- Don't ask to log in account every day. It is annoing. Do it onse a month or in new device
