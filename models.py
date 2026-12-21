@@ -3,6 +3,7 @@ from datetime import date, datetime
 from uuid import UUID, uuid4
 from sqlalchemy import Column, ForeignKey, String, Date, Enum, Table, Index, Uuid, DateTime, JSON, false, func, text, UniqueConstraint, TypeDecorator
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.dialects.postgresql import JSONB
 
 
 class TruncatedString(TypeDecorator):
@@ -218,6 +219,18 @@ class Chapter(Base):
     )
 
 
+class BookRelease(Base):
+    """One current release per title, maintained by PostgreSQL on chapter writes."""
+    __tablename__ = "book_release"
+
+    id_book: Mapped[int] = mapped_column(ForeignKey("book.id_book", ondelete="CASCADE"), primary_key=True)
+    number: Mapped[int]
+    released_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+Index("ix_book_release_feed", BookRelease.released_at.desc(), BookRelease.id_book)
+
+
 user_primary_language = Table(
     "user_primary_language",
     Base.metadata,
@@ -326,6 +339,47 @@ class ReadChapter(Base):
         default=0.0,
         server_default="0",
     )
+    positions: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+
+
+class PersonalBook(Base):
+    """Imports have their own namespace so a private book cannot appear in the catalog."""
+    __tablename__ = "personal_book"
+    __table_args__ = (UniqueConstraint("id_user", "fingerprint"),)
+
+    id_book: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    id_user: Mapped[UUID] = mapped_column(ForeignKey("user.id_user", ondelete="CASCADE"))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    title: Mapped[str]
+    language: Mapped[Language] = mapped_column(language_enum)
+    chapters_count: Mapped[int]
+    current_chapter: Mapped[int] = mapped_column(default=1)
+    read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PersonalChapter(Base):
+    __tablename__ = "personal_chapter"
+
+    id_book: Mapped[UUID] = mapped_column(
+        ForeignKey("personal_book.id_book", ondelete="CASCADE"), primary_key=True
+    )
+    number: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    content: Mapped[str]
+    stopped_at: Mapped[float] = mapped_column(default=0.0)
+    positions: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+
+
+class StudyCache(Base):
+    __tablename__ = "study_cache"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    result: Mapped[dict] = mapped_column(JSONB)
+    id_user: Mapped[UUID | None] = mapped_column(ForeignKey("user.id_user", ondelete="CASCADE"), index=True)
+    personal_book: Mapped[UUID | None] = mapped_column(
+        ForeignKey("personal_book.id_book", ondelete="CASCADE"), index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 Index("ix_book_site", Book.id_site)

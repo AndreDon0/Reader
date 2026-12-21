@@ -13,6 +13,8 @@ import subprocess
 import sys
 import time
 
+import pytest
+
 from conftest import REPO_ROOT
 
 
@@ -56,7 +58,9 @@ def test_updater_process_survives_a_database_outage(tmp_path):
     env = {
         **os.environ,
         # config.py builds DATABASE_URL from this; dotenv does not override it.
-        "POSTGRES_PASSWORD": "***",
+        "DATABASE_IP": "127.0.0.1",
+        "DATABASE_PORT": "1",
+        "DATABASE_PASSWORD": "***",
         "LOG_FILE": str(log_file),
     }
     process = subprocess.Popen(
@@ -89,6 +93,7 @@ def test_updater_process_survives_a_database_outage(tmp_path):
         process.wait(timeout=10)
 
 
+@pytest.mark.deployment
 def test_deployed_updater_is_making_progress():
     """The running service logs every poll cycle; a stale log means a dead updater."""
     log_file = REPO_ROOT / "logs" / "reader.log"

@@ -41,6 +41,7 @@ def test_site_contract():
     assert callable(SITE.download_chapter)
 
 
+@pytest.mark.live
 def test_is_up():
     site = site_for(SITE)
     with SessionLocal() as session:
@@ -60,6 +61,7 @@ def test_is_up():
     assert before is None or latest.checked_at > before, "is_up did not record a new check"
 
 
+@pytest.mark.live
 def test_new():
     site = site_for(SITE)
     urls = site.new()
@@ -70,6 +72,7 @@ def test_new():
         assert_site_url(site, url)
 
 
+@pytest.mark.live
 def test_search():
     site = site_for(SITE)
     book = smallest_book(site)
@@ -80,6 +83,7 @@ def test_search():
     assert urls, f"search for {book['title']!r} found nothing"
 
 
+@pytest.mark.live
 def test_process_book_is_idempotent():
     site = site_for(SITE)
     book = smallest_book(site)
@@ -105,6 +109,7 @@ def test_process_book_is_idempotent():
     assert second_run == first_run, "second run renumbered or duplicated chapters"
 
 
+@pytest.mark.live
 def test_process_chapter_caches_and_serves_from_cache():
     site = site_for(SITE)
     book = smallest_book(site)
@@ -133,6 +138,7 @@ def test_process_chapter_caches_and_serves_from_cache():
     assert path.stat().st_mtime_ns == before, "second run re-downloaded the chapter"
 
 
+@pytest.mark.live
 def test_download_chapter(tmp_path):
     site = site_for(SITE)
     book = smallest_book(site)
@@ -143,6 +149,7 @@ def test_download_chapter(tmp_path):
     assert_chapter_file(site, target)
 
 
+@pytest.mark.live
 def test_delete_book_and_redownload():
     site = site_for(SITE)
     book = quiet_book(site)

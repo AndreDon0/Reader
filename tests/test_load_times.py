@@ -75,6 +75,7 @@ def pigmh_first_image(chapter_url: str, direct: bool) -> str | None:
 
 
 @pytest.mark.parametrize("site_class", SITE_CLASSES, ids=lambda cls: cls.name)
+@pytest.mark.live
 def test_load_times(site_class):
     site = site_for(site_class)
     direct = PRODUCTION_DIRECT[site_class.name]

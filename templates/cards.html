@@ -13,13 +13,16 @@
         <article class="min-w-0">
             <div class="relative">
                 <a href="/books/{{ book.id_book }}" aria-label="{{ book.title }}" class="relative grid {{ 'aspect-[180/232]' if dark else 'aspect-[195/246]' if compact else 'aspect-[302/356]' }} place-items-center overflow-hidden rounded-[10px] bg-teal-100 text-teal-700 ring-1 ring-inset ring-black/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600">
-                    {{ icon("book", 38) }}
+                    <div class="cover-type cover-{{ book.id_book % 6 }}">
+                        <span lang="{{ book.language.value }}">{{ book.title }}</span>
+                        {{ icon("book", 22) }}
+                    </div>
                     {% if book.cover_url or book.cover_path %}
-                        <img src="/covers/{{ book.id_book }}" alt="" loading="lazy" decoding="async" onerror="this.remove()"
-                             class="absolute inset-0 h-full w-full object-cover">
+                        <img data-cover="/covers/{{ book.id_book }}" alt="" fetchpriority="low" decoding="async"
+                             class="absolute inset-0 h-full w-full object-cover opacity-0">
                     {% endif %}
                 </a>
-                <span class="pointer-events-none absolute top-2 left-2 rounded-md bg-teal-950/95 px-1.5 py-1 text-[10px] leading-4 font-semibold text-white sm:px-2 {{ 'xl:text-xs' if not compact }}">{{ book.type.value|capitalize }}</span>
+                <span class="pointer-events-none absolute top-2 left-2 rounded-md bg-teal-950/95 px-1.5 py-1 text-[10px] leading-4 font-semibold text-white sm:px-2 {{ 'xl:text-xs' if not compact }}">{{ book.type.value|capitalize }} · {{ book.language.value|upper }}</span>
                 {% if profile_enabled %}
                     {% set return_to = request.url.path ~ ('?' ~ request.url.query if request.url.query else '') %}
                     {{ library_control(book, status, return_to, statuses, cover=true, compact=compact) }}
@@ -38,8 +41,8 @@
                     <time datetime="{{ last_read.isoformat() }}" title="Last read {{ read_date }}" class="{{ 'text-teal-100' if dark else 'text-[#4d6661]' }}">{{ ('Read ' if compact else 'Last read ') ~ (last_read|relative) }}</time>
                 {% endif %}
             </div>
-            <h3 class="mt-0.5 leading-snug font-semibold {{ 'text-[17px]' if compact else 'text-lg' }}">
-                <a href="/books/{{ book.id_book }}" class="rounded-sm hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600">{{ book.title }}</a>
+            <h3 class="mt-0.5 line-clamp-2 wrap-anywhere leading-snug font-semibold {{ 'text-[17px]' if compact else 'text-lg' }}">
+                <a href="/books/{{ book.id_book }}" lang="{{ book.language.value }}" title="{{ book.title }}" class="rounded-sm hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600">{{ book.title }}</a>
             </h3>
             {% if releases and last_read %}
                 <time datetime="{{ last_read.isoformat() }}" class="mt-0.5 block text-xs text-[#4d6661]">Last read {{ last_read|relative }}</time>

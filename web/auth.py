@@ -11,16 +11,16 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
+from config import SESSION_SECRET
 from database import SessionLocal
 from models import User
 from utils.password import hash_password, verify_password
 from web.views import render
 
-
 router = APIRouter()
-SESSION_KEY = os.getenv("READER_SESSION_SECRET", "").encode() or os.urandom(32)
+SESSION_KEY = SESSION_SECRET.encode() or os.urandom(32)
 SESSION_COOKIE = "reader_session"
-SESSION_AGE = 7 * 24 * 60 * 60
+SESSION_AGE = 30 * 24 * 60 * 60
 
 
 def same_origin(request):
@@ -76,7 +76,11 @@ def sign_in_required(request, target=None):
 
 def account_target(target):
     path = target.partition("?")[0]
-    return target if path in ("/", "/account", "/library", "/history") or re.fullmatch(r"/books/\d+", path) else "/account"
+    if path in ("/", "/account", "/library", "/history", "/settings", "/catalog", "/search"):
+        return target
+    if re.fullmatch(r"/books/\d+(/chapters/\d+)?|/personal/[a-f0-9-]{36}/chapters/\d+", path):
+        return target
+    return "/account"
 
 
 def auth_page(request, target, **context):

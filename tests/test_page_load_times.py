@@ -31,6 +31,7 @@ from web.views import TZ
 
 # The user-facing budget: every page must answer within one second.
 MAX_PAGE_SECONDS = 1.0
+pytestmark = pytest.mark.db
 SOURCE = "WEB"
 
 

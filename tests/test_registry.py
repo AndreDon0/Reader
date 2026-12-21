@@ -2,6 +2,8 @@
 
 from urllib.parse import urlsplit
 
+import pytest
+
 from sites.downloads import DOWNLOADERS, can_download
 from sites.kaixinman import Kaixinman
 from sites.novgo import Novgo
@@ -31,6 +33,7 @@ def test_downloaders_point_back_to_their_source():
         assert DOWNLOADERS.get(host) is site, f"{host} does not map to {site.name}"
 
 
+@pytest.mark.db
 def test_update_new_builds_every_registered_site():
     import update_new
 

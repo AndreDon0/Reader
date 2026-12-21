@@ -4,7 +4,9 @@
   "description": "Project for learning how to read different languages.",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "css": "tailwindcss -i ./static/css/input.css -o ./static/css/style.css",
+    "css:watch": "npm run css -- --watch",
+    "test": "node --check static/site.js && node --check static/preferences.js && node --check static/reader.js && node --check static/study.js && node --check static/downloads.js"
   },
   "repository": {
     "type": "git",

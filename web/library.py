@@ -1,25 +1,39 @@
 from calendar import month_abbr
 from datetime import date, datetime, timedelta
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Form, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import AwareDatetime
-from sqlalchemy import and_, case, func, select, true
+from sqlalchemy import and_, case, desc, func, literal, select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import load_only
 
 from database import SessionLocal
-from models import Book, Chapter, Followed, FollowedStatus, ReadChapter, Site
+from models import (
+    Book,
+    BookRelease,
+    Chapter,
+    Followed,
+    FollowedStatus,
+    Language,
+    PersonalBook,
+    PersonalChapter,
+    ReadChapter,
+    Site,
+)
 from web.auth import profile, same_origin, sign_in_required
 from web.views import STATUSES, TZ, date_label, render
-
 
 router = APIRouter()
 RELEASE_PAGE_SIZE = 12
 
 
 def book_cards(user_id=None):
+    fields = load_only(Book.title, Book.language, Book.type, Book.chapters_count, Book.cover_url, Book.cover_path)
+    if user_id is None:
+        return select(Book, literal(None), literal(None)).options(fields), None
     last_read = (
         select(Chapter.id_book, func.max(ReadChapter.read_at).label("at"))
         .join(ReadChapter, ReadChapter.id_chapter == Chapter.id_chapter)
@@ -29,21 +43,30 @@ def book_cards(user_id=None):
     )
     cards = (
         select(Book, Followed.status, last_read.c.at)
+        .options(fields)
         .outerjoin(Followed, and_(Followed.id_book == Book.id_book, Followed.id_user == user_id))
         .outerjoin(last_read, last_read.c.id_book == Book.id_book)
     )
     return cards, last_read.c.at
 
 
-release_time = func.coalesce(Chapter.published_on, Chapter.discovered_at)
-latest_release = (
-    select(Chapter.number, release_time.label("at"))
-    .where(Chapter.id_book == Book.id_book)
-    .correlate(Book)
-    .order_by(release_time.desc(), Chapter.number.desc())
-    .limit(1)
-    .lateral()
-)
+def continue_reading(session, user_id):
+    public = (
+        select(Book.title, Book.language, Chapter.name, Chapter.number, ReadChapter.stopped_at,
+               ReadChapter.read_at.label("at"),
+               func.concat("/books/", Book.id_book, "/chapters/", Chapter.id_chapter).label("href"))
+        .select_from(ReadChapter).join(Chapter).join(Book)
+        .where(ReadChapter.id_user == user_id).order_by(ReadChapter.read_at.desc()).limit(1)
+    )
+    private = (
+        select(PersonalBook.title, PersonalBook.language, PersonalChapter.name, PersonalChapter.number,
+               PersonalChapter.stopped_at, PersonalBook.read_at,
+               func.concat("/personal/", PersonalBook.id_book, "/chapters/", PersonalChapter.number))
+        .join(PersonalChapter, and_(PersonalChapter.id_book == PersonalBook.id_book,
+                                   PersonalChapter.number == PersonalBook.current_chapter))
+        .where(PersonalBook.id_user == user_id).order_by(PersonalBook.read_at.desc()).limit(1)
+    )
+    return session.execute(public.union_all(private).order_by(desc("at")).limit(1)).first()
 
 
 @router.get("/")
@@ -55,23 +78,24 @@ def index(request: Request, before: AwareDatetime | None = None,
     with SessionLocal() as session:
         user = profile(request, session)
         cards, read_at = book_cards(user.id_user if user else None)
-        releases = cards.join(latest_release, true())
+        resume = continue_reading(session, user.id_user) if user and not partial else None
         shelf = session.execute(
-            releases
+            cards.join(BookRelease, BookRelease.id_book == Book.id_book)
             .where(Followed.status != FollowedStatus.DROPPED)
-            .where(read_at.is_(None) | (latest_release.c.at > read_at))
-            .order_by(latest_release.c.at.desc(), Book.id_book)
+            .where(read_at.is_(None) | (BookRelease.released_at > read_at))
+            .order_by(BookRelease.released_at.desc(), Book.id_book)
             .limit(6)
         ).all() if user and not partial else []
+        latest = select(BookRelease)
         if before is not None:
-            releases = releases.where(
-                (latest_release.c.at < before)
-                | ((latest_release.c.at == before) & (Book.id_book > before_book))
+            latest = latest.where(
+                (BookRelease.released_at < before)
+                | ((BookRelease.released_at == before) & (BookRelease.id_book > before_book))
             )
+        page = latest.order_by(BookRelease.released_at.desc(), BookRelease.id_book).limit(RELEASE_PAGE_SIZE + 1).subquery()
         books = session.execute(
-            releases.add_columns(latest_release.c.number, latest_release.c.at)
-            .order_by(latest_release.c.at.desc(), Book.id_book)
-            .limit(RELEASE_PAGE_SIZE + 1)
+            cards.join(page, page.c.id_book == Book.id_book).add_columns(page.c.number, page.c.released_at)
+            .order_by(page.c.released_at.desc(), Book.id_book)
         ).all()
     next_page = None
     if len(books) > RELEASE_PAGE_SIZE:
@@ -79,7 +103,7 @@ def index(request: Request, before: AwareDatetime | None = None,
         book, _, _, _, released_at = books[-1]
         next_page = "/?" + urlencode({"before": released_at.isoformat(), "before_book": book.id_book})
     return render(request, "release_page" if partial else "index", shelf=shelf, books=books,
-                  next_page=next_page, profile_enabled=user is not None)
+                  next_page=next_page, profile_enabled=user is not None, resume=resume)
 
 
 @router.get("/search")
@@ -108,19 +132,22 @@ def search(request: Request, q: str = Query("", max_length=200)):
 
 @router.get("/catalog")
 def catalog(request: Request, site: int = Query(0, ge=0, le=2_147_483_647),
-            page: int = Query(1, ge=1, le=2_147_483_647)):
+            page: int = Query(1, ge=1, le=2_147_483_647), language: Language | Literal[""] = ""):
     page_size = 48
     with SessionLocal() as session:
         user = profile(request, session)
         cards, _ = book_cards(user.id_user if user else None)
         if site:
             cards = cards.where(Book.id_site == site)
+        if language:
+            cards = cards.where(Book.language == language)
         books = session.execute(
             cards.order_by(Book.title, Book.id_book).offset((page - 1) * page_size).limit(page_size + 1)
         ).all()
         sites = session.scalars(select(Site).order_by(Site.name)).all()
     return render(request, "catalog", books=books[:page_size], sites=sites, site=site, page=page,
-                  has_next=len(books) > page_size, profile_enabled=user is not None)
+                  languages=Language, language=language, has_next=len(books) > page_size,
+                  profile_enabled=user is not None)
 
 
 @router.get("/library")
@@ -135,11 +162,15 @@ def library(request: Request, status: str = "all"):
         if status != "all":
             query = query.where(Followed.status == FollowedStatus(status))
         books = session.execute(query).all()
-    return render(request, "library", books=books, selected=status, profile_enabled=True)
+        personal = session.scalars(
+            select(PersonalBook).where(PersonalBook.id_user == user.id_user).order_by(PersonalBook.read_at.desc())
+        ).all() if status == "all" else []
+    return render(request, "library", books=books, personal=personal, languages=Language,
+                  selected=status, profile_enabled=True)
 
 
 @router.post("/library/{book_id}")
-def save_book(request: Request, book_id: int, status: FollowedStatus | Literal["remove"] = Form(),
+def save_book(request: Request, book_id: int, status: Annotated[FollowedStatus | Literal["remove"], Form()],
               return_to: str = Form("/library")):
     if not same_origin(request):
         return render(request, "account", status_code=403, user=None)
@@ -184,7 +215,7 @@ def history(request: Request, year: int | None = Query(None, ge=1970, le=9998)):
                 ReadChapter.read_at >= datetime(year, 1, 1, tzinfo=TZ),
                 ReadChapter.read_at < datetime(year + 1, 1, 1, tzinfo=TZ),
             ).group_by(day)
-        ).tuples().all())
+        ).all())
         books = session.execute(
             cards.where(read_at.is_not(None))
             .order_by(read_at.desc(), Book.id_book)

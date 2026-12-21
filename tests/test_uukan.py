@@ -42,6 +42,7 @@ def test_site_contract():
     assert callable(SITE.download_chapter)
 
 
+@pytest.mark.live
 def test_is_up():
     site = site_for(SITE)
     with SessionLocal() as session:
@@ -61,6 +62,7 @@ def test_is_up():
     assert before is None or latest.checked_at > before, "is_up did not record a new check"
 
 
+@pytest.mark.live
 def test_new():
     site = site_for(SITE)
     urls = site.new()
@@ -71,6 +73,7 @@ def test_new():
         assert_site_url(site, url)
 
 
+@pytest.mark.live
 def test_search():
     site = site_for(SITE)
     book = smallest_book(site)
@@ -81,6 +84,7 @@ def test_search():
     assert urls, f"search for {book['title']!r} found nothing"
 
 
+@pytest.mark.live
 def test_process_book_is_idempotent():
     site = site_for(SITE)
     book = smallest_book(site)
@@ -108,6 +112,7 @@ def test_process_book_is_idempotent():
     assert second_run == first_run, "second run renumbered or duplicated chapters"
 
 
+@pytest.mark.live
 def test_process_chapter_caches_and_serves_from_cache():
     site = site_for(SITE)
     book = smallest_book(site)
@@ -136,6 +141,7 @@ def test_process_chapter_caches_and_serves_from_cache():
     assert path.stat().st_mtime_ns == before, "second run re-downloaded the chapter"
 
 
+@pytest.mark.live
 def test_download_chapter(tmp_path):
     site = site_for(SITE)
     book = smallest_book(site)
@@ -163,6 +169,7 @@ def _toc_fixture(entries: int, page_options: int, start: int = 1) -> str:
     )
 
 
+@pytest.mark.db
 def test_toc_whole_rejects_truncated_pages():
     """A truncated list still carries entries; the jump selector exposes it."""
     site = site_for(SITE)
@@ -172,6 +179,7 @@ def test_toc_whole_rejects_truncated_pages():
     assert not site._toc_whole(BeautifulSoup("<html><body></body></html>", "lxml"))
 
 
+@pytest.mark.db
 def test_chapter_list_walks_every_page():
     """Pages are parsed entry by entry; the selector advertises the remaining ones."""
     site = site_for(SITE)
@@ -206,6 +214,7 @@ def test_chapter_list_walks_every_page():
     assert site._toc_pages(polluted, toc_url) == [(2, f"{site.url}chapter/abc123/2.html")]
 
 
+@pytest.mark.live
 def test_delete_book_and_redownload():
     site = site_for(SITE)
     book = quiet_book(site)
@@ -257,6 +266,7 @@ def test_delete_book_and_redownload():
     assert_chapter_file(site, path)
 
 
+@pytest.mark.db
 def test_catalog_collects_every_listed_book(monkeypatch):
     """catalog() walks homepage, categories, and the completed-books list — offline fixtures."""
     site = site_for(SITE)
@@ -303,6 +313,7 @@ def test_catalog_collects_every_listed_book(monkeypatch):
         assert_site_url(site, url)
 
 
+@pytest.mark.db
 def test_catalog_raises_when_the_site_lists_nothing(monkeypatch):
     """A fully blocked crawl must fail loudly instead of caching an empty list."""
     site = site_for(SITE)
@@ -311,6 +322,7 @@ def test_catalog_raises_when_the_site_lists_nothing(monkeypatch):
         site.catalog()
 
 
+@pytest.mark.db
 def test_catalog_raises_when_a_listing_page_fails(monkeypatch):
     """A blocked listing page must fail the crawl instead of caching a partial list."""
     site = site_for(SITE)
@@ -336,6 +348,7 @@ def test_catalog_raises_when_a_listing_page_fails(monkeypatch):
         site.catalog()
 
 
+@pytest.mark.db
 def test_process_catalog_refuses_to_cache_an_empty_list(tmp_path, monkeypatch):
     site = site_for(SITE)
     monkeypatch.setattr(site, "catalog", lambda: [])

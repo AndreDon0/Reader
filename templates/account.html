@@ -38,7 +38,7 @@
             </div>
             {% if user %}
                 <dl class="flex shrink-0 divide-x divide-[#d9e6e0] rounded-xl border border-[#d9e6e0] bg-[#f7faf8] text-center">
-                    {% for number, label in ((books, 'Books read'), (chapters, 'Chapters read')) %}
+                    {% for number, label in ((books, 'Catalog books read'), (chapters, 'Catalog chapters read')) %}
                         <div class="flex min-w-22 flex-col-reverse px-3 py-2 sm:px-4">
                             <dt class="text-xs font-medium text-[#4d6661]">{{ label }}</dt>
                             <dd class="text-lg font-semibold text-teal-900 tabular-nums">{{ number }}</dd>
@@ -84,7 +84,7 @@
                                 </div>
                             </details>
                         </div>
-                        <p class="mt-1.5 text-xs text-[#4d6661]">Choose different primary and secondary languages.</p>
+                        <p class="mt-1.5 text-xs text-[#4d6661]">Your primary language is the default for translations. Choose other languages as secondary.</p>
                     </div>
                 </div>
                 <button class="cursor-pointer rounded-lg bg-teal-700 px-3.5 py-2 text-sm font-semibold text-white hover:bg-teal-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 sm:ml-44">Save languages</button>
@@ -94,7 +94,7 @@
                 <details {% if failed_action == 'delete' %}open{% endif %}>
                     <summary class="w-fit cursor-pointer list-none rounded-lg border border-red-200 px-3 py-2 text-sm font-semibold text-red-800 hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-red-700 [&::-webkit-details-marker]:hidden">Delete account</summary>
                     <form action="/account/delete" method="post" class="mt-3 max-w-md space-y-3 text-sm">
-                        <p class="text-[#4d6661]">This permanently deletes your saved books, reading history, and language preferences.</p>
+                        <p class="text-[#4d6661]">This permanently deletes your library, imported books, reading history, saved translations and language preferences.</p>
                         <label class="block font-medium">Current password
                             <input type="password" name="current_password" autocomplete="current-password" maxlength="256" required class="{{ field }}">
                         </label>

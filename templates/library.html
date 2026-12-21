@@ -1,9 +1,71 @@
 {% extends "base.html" %}
 {% from "cards.html" import book_grid %}
 {% block title %}My Library · Reader{% endblock %}
+{% from "icons.html" import icon %}
 {% block content %}
+<div class="section-title">
+    <h1>My Library</h1>
+    <a class="action" href="/library#import" id="import-button">{{ icon("upload", 17) }} Import a book</a>
+</div>
+<dialog id="import" class="reader-dialog" aria-labelledby="import-title">
+    <div class="dialog-heading">
+        <h2 id="import-title">Import a book</h2>
+        <button type="button" aria-label="Close" onclick="this.closest('dialog').close()">{{ icon("close", 19) }}</button>
+    </div>
+    <p class="subtle">Only your account can open imported books. Reader stores the text and skips embedded images.</p>
+    {% if request.query_params.get("import_error") %}
+        <p role="alert" class="mt-3 text-sm text-red-800">{{ request.query_params.get("import_error") }}</p>
+    {% endif %}
+    <form class="import-form" method="post" action="/personal/import" enctype="multipart/form-data">
+        <label>EPUB or TXT · Up to 32 MB<input name="book_file" type="file" accept=".epub,.txt" required></label>
+        <label>Book language
+            <select name="language">
+                {% for language in languages %}
+                    <option value="{{ language.value }}" {% if language.value == "zh" %}selected{% endif %}>{{ language.name.title() }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label>TXT encoding
+            <select name="encoding">
+                <option value="auto">Detect UTF or Chinese encoding</option>
+                <option value="utf-8-sig">UTF-8</option><option value="gb18030">GB18030</option>
+                <option value="big5">Big5</option><option value="shift_jis">Shift JIS</option>
+                <option value="euc_kr">EUC-KR</option><option value="cp1251">Windows-1251</option>
+                <option value="cp1252">Windows-1252</option>
+            </select>
+        </label>
+        <button type="submit" class="action primary">{{ icon("upload", 18) }} Import and read</button>
+    </form>
+</dialog>
+{% if personal %}
+<section class="mb-7" aria-labelledby="personal-title">
+    <h2 id="personal-title" class="mb-3 text-lg font-semibold">My imports</h2>
+    <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+        {% for book in personal %}
+        <div class="flex min-w-0 items-center gap-3 rounded-xl border border-[#d9e6e0] bg-white p-3">
+            <a class="flex min-w-0 flex-1 items-center gap-4 hover:text-teal-700" href="/personal/{{ book.id_book }}/chapters/{{ book.current_chapter }}">
+                <span class="grid h-16 w-12 shrink-0 place-items-center rounded-lg bg-teal-900 text-teal-50">{{ icon("book", 22) }}</span>
+                <div class="min-w-0">
+                    <h3 class="truncate font-semibold" lang="{{ book.language.value }}">{{ book.title }}</h3>
+                    <p class="subtle">{{ book.language.name.title() }} · Chapter {{ book.current_chapter }} of {{ book.chapters_count }}</p>
+                </div>
+            </a>
+            <button type="button" class="action" data-remove="/personal/{{ book.id_book }}/remove"
+                    aria-label="Remove {{ book.title }}" aria-haspopup="dialog">{{ icon("trash", 17) }}</button>
+        </div>
+        {% endfor %}
+    </div>
+</section>
+<dialog id="remove-book" class="reader-dialog" aria-labelledby="remove-title">
+    <div class="dialog-heading"><h2 id="remove-title">Remove this book?</h2></div>
+    <p class="subtle">This deletes <strong class="wrap-anywhere"></strong> and its saved positions and translations.</p>
+    <form method="post" class="mt-5 flex justify-end gap-3">
+        <button type="button" class="action" autofocus onclick="this.closest('dialog').close()">Cancel</button>
+        <button class="action text-red-800" name="confirm" value="true">Remove book</button>
+    </form>
+</dialog>
+{% endif %}
 <div class="mb-5 flex items-center gap-4">
-    <h1 class="sr-only shrink-0 text-xl leading-tight font-semibold md:not-sr-only">My Library</h1>
     <nav aria-label="Filter library by status" class="flex max-w-full gap-1 overflow-x-auto rounded-xl border border-[#d9e6e0] bg-white p-1">
         {% for status in ("all",) + statuses %}
             <a href="{{ '/library' if status == 'all' else '/library?status=' ~ status }}"
@@ -19,6 +81,28 @@
 {% if books %}
     {{ book_grid(books, request, profile_enabled, statuses) }}
 {% else %}
-    <p class="rounded-xl border border-[#d9e6e0] bg-white p-6 text-[#4d6661]">{{ 'Your library is empty.' if selected == 'all' else 'No books with this status.' }}</p>
+    <p class="rounded-xl border border-[#d9e6e0] bg-white p-6 text-[#4d6661]">{{ 'Add a title from the catalog to follow new chapters.' if selected == 'all' else 'No books with this status.' }}</p>
 {% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+    const picker = document.getElementById("import");
+    const removeBook = document.getElementById("remove-book");
+    for (const button of document.querySelectorAll("[data-remove]")) {
+        button.onclick = () => {
+            removeBook.querySelector("strong").textContent = button.parentElement.querySelector("h3").textContent;
+            removeBook.querySelector("form").action = button.dataset.remove;
+            removeBook.showModal();
+        };
+    }
+    document.getElementById("import-button").addEventListener("click", event => {
+        event.preventDefault();
+        picker.showModal();
+    });
+    if (location.hash === "#import" || new URLSearchParams(location.search).has("import_error")) {
+        picker.showModal();
+        history.replaceState(null, "", "/library");
+    }
+</script>
 {% endblock %}

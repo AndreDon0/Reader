@@ -1,0 +1,239 @@
+"""Integration checks on a migrated development database, rolled back after each test."""
+
+from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import UTC, datetime
+from io import BytesIO
+from secrets import token_hex
+from threading import Event
+from uuid import UUID
+from zipfile import ZipFile
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw, ImageFont
+from sqlalchemy import select
+
+from database import SessionLocal, engine
+from main import app
+from models import Book, BookRelease, BookType, Chapter, Language, Site, StudyCache
+from sites import downloads
+from web import study
+from web.auth import SESSION_COOKIE
+
+pytestmark = pytest.mark.db
+
+
+@pytest.fixture(autouse=True)
+def sandbox(tmp_path, monkeypatch):
+    monkeypatch.setattr(downloads, "FILES_PATH", tmp_path)
+    with engine.connect() as conn:
+        transaction = conn.begin()
+        monkeypatch.setitem(SessionLocal.kw, "bind", conn)
+        monkeypatch.setitem(SessionLocal.kw, "join_transaction_mode", "create_savepoint")
+        try:
+            yield
+        finally:
+            transaction.rollback()
+
+
+def account():
+    client = TestClient(app)
+    created = client.post("/register", data={
+        "username": "demo-" + token_hex(6), "password": "test-password", "confirm_password": "test-password",
+    }, follow_redirects=False)
+    assert created.status_code == 303
+    assert "Max-Age=2592000" in created.headers["set-cookie"]
+    assert client.cookies.get(SESSION_COOKIE)
+    return client
+
+
+@pytest.fixture
+def book(tmp_path):
+    slug = token_hex(5)
+    with SessionLocal.begin() as session:
+        site = Site(name=slug, url=f"https://{slug}.invalid/")
+        novel = Book(title=slug, description="", url=site.url + "book", id_site=0, site=site, cover_url="",
+                     language=Language.CHINESE, type=BookType.NOVEL, chapters_count=2)
+        session.add(novel)
+        session.flush()
+        for number in [1, 2]:
+            filename = f"{number}.txt"
+            (tmp_path / filename).write_text("标题\n\n明天去书店吧！\n好，下午见。", encoding="utf-8")
+            session.add(Chapter(book=novel, name="标题", number=number, url=site.url + str(number), file_path=filename))
+        session.flush()
+        return novel.id_book, novel.chapters[0].id_chapter
+
+
+def test_latest_release_tracks_changes_and_deletes(book):
+    book_id, chapter_id = book
+    with SessionLocal.begin() as session:
+        def latest():
+            session.flush()
+            return session.scalar(select(BookRelease.number).where(BookRelease.id_book == book_id))
+        assert latest() == 2  # Discovered together, higher number wins.
+        first = session.get(Chapter, chapter_id)
+        first.published_on = datetime(2099, 1, 1, tzinfo=UTC)
+        assert latest() == 1
+        first.name, first.file_path = "Edited", "edited.txt"
+        assert latest() == 1
+        session.delete(first)
+        assert latest() == 2
+        session.delete(session.get(Book, book_id))
+        assert latest() is None
+
+
+def test_chapter_progress_is_per_mode_and_ignores_stale_beacons(book):
+    client = account()
+    base = f"/books/{book[0]}/chapters/{book[1]}"
+    assert client.get(base).status_code == 200
+    response = client.post(base + "/progress", data={"stopped_at": .67, "anchor": 2, "fraction": .5, "stamp": 230})
+    assert response.status_code == 204
+    assert client.post(base + "/progress", data={"stopped_at": .12, "stamp": 200}).status_code == 204
+    assert client.post(base + "/progress", data={"mode": "easy-ru", "stopped_at": .4, "stamp": 240}).status_code == 204
+    assert client.post(base + "/progress", data={"mode": "ruby", "stopped_at": .7, "stamp": 220}).status_code == 204
+    config = client.get(base).context["config"]
+    assert config["positions"]["original"] == {"stopped_at": .67, "anchor": 2, "fraction": .5, "stamp": 230}
+    assert config["positions"]["easy-ru"]["stopped_at"] == .4
+    assert config["positions"]["ruby"]["stopped_at"] == .7
+    assert config["position"] == .4
+    assert client.post(base + "/progress", data={"stopped_at": 1.01}).status_code == 422
+    assert client.post(base + "/progress", data={"stopped_at": .5, "mode": "bogus"}).status_code == 422
+    assert TestClient(app).get(base).context["config"]["positions"] == {}
+    assert client.get("/").context["resume"].href == base
+
+
+def test_download_status_shows_files_available_on_this_server(book, tmp_path):
+    book_id, chapter_id = book
+    client = account()
+    with SessionLocal.begin() as session:
+        session.get(Book, book_id).download_new = True
+    status = f"/books/{book_id}/download-status"
+    response = client.get(status, params={"visible": [chapter_id, -1]})
+    assert response.json() == {"stored": 2, "total": 2, "ready": [chapter_id], "enabled": True, "active": False}
+    (tmp_path / "1.txt").unlink()
+    result = client.get(status, params={"visible": [chapter_id]}).json()
+    assert result["stored"] == 1 and not result["ready"]
+    assert client.get(status, params={"visible": list(range(81))}).status_code == 422
+
+
+def test_chapter_study_auth_context_cache_and_retry(book, monkeypatch):
+    client = account()
+    base = f"/books/{book[0]}/chapters/{book[1]}"
+    url = base + "/study"
+    req = {"mode": "sentence", "index": 1, "start": 2, "target": "en"}
+    assert TestClient(app).post(url, json=req).status_code == 401
+    assert client.post(url, json=req, headers={"Origin": "https://other.invalid"}).status_code == 403
+    assert client.post(url, json={**req, "index": 10}).status_code == 422
+    assert client.post(url, json={**req, "text": "Other source"}).status_code == 422
+    assert client.post("/account/languages", data={"primary": "ru"}).status_code == 200
+    assert client.get(base).context["config"]["target"] == "ru"
+    calls = []
+
+    def translate(payload, req, data, source):
+        calls.append(req.target.value)
+        assert source == Language.CHINESE
+        assert data["source"] == ["明天去书店吧！"]
+        assert data["after"] == "好，下午见。"
+        if len(calls) == 1:
+            raise study.Unavailable("Busy")
+        return {"source": data["source"][0], "reading": "Míngtiān", "translation": "Tomorrow"}
+
+    monkeypatch.setattr(study, "translate", translate)
+    assert client.post(url, json=req).status_code == 503
+    assert client.post(url, json=req).json()["translation"] == "Tomorrow"
+    assert client.post(url, json={**req, "start": 4}).json()["translation"] == "Tomorrow"
+    assert client.post(url, json={**req, "target": "ru"}).status_code == 200
+    assert account().post(url, json=req).status_code == 200
+    monkeypatch.setattr(study, "LLM_BASE_URL", "http://changed.invalid/v1")
+    assert client.post(url, json=req).status_code == 200
+    assert calls == ["en", "en", "ru", "en", "en"]
+
+
+def test_two_simultaneous_taps_generate_one_answer(monkeypatch):
+    started, joined = Event(), Event()
+    key = token_hex(32)
+    calls = []
+
+    class ObservedFuture(Future):
+        def result(self, timeout=None):
+            joined.set()
+            return super().result(timeout=3)
+
+    def generate():
+        calls.append(True)
+        started.set()
+        assert joined.wait(3)
+        return {"answer": "A shared result"}
+
+    monkeypatch.setattr(study, "Future", ObservedFuture)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(study.cached, key, generate)
+        assert started.wait(3)
+        second = pool.submit(study.cached, key, generate)
+        assert first.result() == second.result() == study.cached(key, generate)
+    assert len(calls) == 1
+    assert key not in study._inflight
+
+
+def test_private_import_isolation_deduplication_and_deletion(monkeypatch):
+    owner, stranger = account(), account()
+    title = token_hex(7)
+    def upload():
+        return owner.post("/personal/import", data={"language": "zh"}, files={
+            "book_file": (title + ".txt", "第一章 马路\n再见！\n第二章 午后\n书店刚开门。".encode())
+        }, follow_redirects=False).headers["location"]
+
+    first = upload()
+    base = first.rsplit("/chapters/", 1)[0]
+    second = base + "/chapters/2"
+    assert owner.get(second).status_code == 200
+    assert upload() == second
+    assert owner.get("/").context["resume"].href == second
+    assert title in owner.get("/library").text and title not in stranger.get("/library").text
+    assert not owner.get("/search", params={"q": title}).context["books"]
+    assert stranger.get(first).status_code == stranger.get(base + "/contents").status_code == 404
+    assert stranger.post(first + "/progress", data={"stopped_at": .4}).status_code == 404
+    req = {"mode": "easy", "index": 1, "target": "en"}
+    assert stranger.post(first + "/study", json=req).status_code == 404
+    monkeypatch.setattr(study, "translate", lambda *args: {"translations": ["Goodbye!"]})
+    assert owner.post(first + "/study", json=req).status_code == 200
+    assert owner.post(second + "/progress", data={"stopped_at": .3}).status_code == 204
+    assert owner.get(second).context["config"]["position"] == .3
+    assert owner.post(base + "/remove").status_code == 403
+    assert stranger.post(base + "/remove", data={"confirm": "true"}).status_code == 404
+    assert owner.post(base + "/remove", data={"confirm": "true"}).status_code == 200
+    assert owner.get(first).status_code == 404
+    with SessionLocal() as session:
+        assert not session.scalar(select(StudyCache).where(StudyCache.personal_book == UUID(base.split("/")[-1])))
+
+
+def test_comic_layout_recognition_and_context(book, tmp_path, monkeypatch):
+    client = account()
+    base = f"/books/{book[0]}/chapters/{book[1]}"
+    sample = Image.new("RGB", (580, 320), "white")
+    draw = ImageDraw.Draw(sample)
+    draw.text((50, 50), "Hello there", fill="black", font=ImageFont.load_default(size=38))
+    draw.text((140, 230), "Good morning", fill="black", font=ImageFont.load_default(size=38))
+    png = BytesIO()
+    sample.save(png, "PNG")
+    with ZipFile(tmp_path / "chapter.cbz", "w") as archive:
+        archive.writestr("10.png", png.getvalue())
+        archive.writestr("2.png", png.getvalue())
+    with SessionLocal.begin() as session:
+        session.get(Chapter, book[1]).file_path = "chapter.cbz"
+        session.get(Book, book[0]).language = Language.ENGLISH
+    assert client.get(base).context["pages"] == [(580, 320), (580, 320)]
+    assert client.get(base + "/pages/1").content == png.getvalue()
+    assert client.post(base + "/pages/3/bubbles").status_code == 404
+    bubbles = client.post(base + "/pages/1/bubbles").json()["bubbles"]
+    assert "hello" in bubbles[0]["text"].lower()
+    assert 0 < bubbles[0]["lines"][0]["w"] < 1
+
+    def translate(payload, req, data, source):
+        assert data["source"] == [bubbles[0]["text"]] and data["format"] == "comic dialogue"
+        assert data["after"] == bubbles[1]["text"]
+        return {"translation": "Доброе утро!"}
+
+    monkeypatch.setattr(study, "translate", translate)
+    response = client.post(base + "/study", json={"page": 1, "index": 0, "mode": "sentence", "target": "ru"})
+    assert response.status_code == 200

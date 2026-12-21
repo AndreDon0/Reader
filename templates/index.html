@@ -1,18 +1,45 @@
 {% extends "base.html" %}
 {% from "cards.html" import book_grid %}
+{% from "icons.html" import icon %}
 {% block content %}
-<section aria-labelledby="shelf-heading" class="rounded-[22px] bg-linear-to-br from-teal-950 to-teal-900 px-4 py-7 text-white sm:px-8 xl:px-10 xl:py-8">
-    <h1 id="shelf-heading" class="mb-5 font-[family-name:var(--font-reader-display)] text-[42px] leading-tight text-teal-50 sm:text-[52px]">New from my library</h1>
-    {% if shelf %}
-        {{ book_grid(shelf, request, profile_enabled, statuses, compact=true, dark=true) }}
-    {% elif profile_enabled %}
-        <p class="text-teal-100">No new releases from your library.</p>
-    {% else %}
-        <a href="/login?next=/" class="text-teal-100 underline underline-offset-4 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal-200">Sign in to see new chapters from your library</a>
-    {% endif %}
+<section class="shelf-banner" aria-labelledby="shelf-title">
+    <div>
+        {% if resume %}
+            <p class="eyebrow">Continue reading</p>
+            <h1 id="shelf-title" lang="{{ resume.language.value }}">{{ resume.title }}</h1>
+            <p class="shelf-detail">{{ resume.name or 'Chapter ' ~ resume.number }}</p>
+            <div class="shelf-actions">
+                <a class="shelf-link" href="{{ resume.href }}">{{ icon("book", 18) }} Resume chapter</a>
+                <progress value="{{ resume.stopped_at }}" max="1" aria-label="Chapter progress"></progress>
+                <span>{{ (resume.stopped_at * 100)|round|int }}%</span>
+            </div>
+        {% elif profile_enabled %}
+            <p class="eyebrow">My library</p>
+            <h1 id="shelf-title">What will you read next?</h1>
+            <p class="shelf-detail">Find a title in the catalog or open your own EPUB or TXT.</p>
+            <div class="shelf-actions">
+                <a class="shelf-link" href="/catalog">{{ icon("catalog", 17) }} Browse catalog</a>
+                <a href="/library#import">{{ icon("upload", 17) }} Import a book</a>
+            </div>
+        {% else %}
+            <p class="eyebrow">Your reading space</p>
+            <h1 id="shelf-title">Read in another language</h1>
+            <p class="shelf-detail">Tap a word for its meaning, listen to a sentence or read a chapter in translation.</p>
+            <div class="shelf-actions">
+                <a class="shelf-link" href="/login?next=/">{{ icon("account", 18) }} Sign in</a>
+                <a href="/catalog">Browse catalog {{ icon("next", 16) }}</a>
+            </div>
+        {% endif %}
+    </div>
 </section>
-<section aria-labelledby="new-on-site" class="mt-10">
-    <h2 id="new-on-site" class="mb-5 font-[family-name:var(--font-reader-display)] text-[44px] leading-none sm:text-[50px]">New on the site</h2>
+{% if shelf %}
+<section class="mt-9" aria-labelledby="new-in-library">
+    <div class="section-title"><h2 id="new-in-library">New from my library</h2><a href="/library">My library {{ icon("next", 16) }}</a></div>
+    {{ book_grid(shelf, request, profile_enabled, statuses, compact=true) }}
+</section>
+{% endif %}
+<section aria-labelledby="new-on-site" class="mt-9">
+    <div class="section-title"><h2 id="new-on-site">Latest releases</h2><a href="/catalog">View catalog {{ icon("next", 16) }}</a></div>
     {% if books %}
         {% call book_grid(books, request, profile_enabled, statuses, compact=true, releases=true) %}
             {% include "release_more.html" %}

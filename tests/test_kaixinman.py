@@ -57,6 +57,7 @@ def test_site_contract():
     assert callable(SITE.download_chapter)
 
 
+@pytest.mark.live
 def test_is_up():
     site = site_for(SITE)
     # The health probe uses robots.txt; the homepage is WAF-blocked.
@@ -78,6 +79,7 @@ def test_is_up():
     assert before is None or latest.checked_at > before, "is_up did not record a new check"
 
 
+@pytest.mark.live
 def test_new():
     site = site_for(SITE)
     skip_if_blocked(urljoin(site.url, "update"))
@@ -89,6 +91,7 @@ def test_new():
         assert_site_url(site, url)
 
 
+@pytest.mark.live
 def test_search():
     site = site_for(SITE)
     book = smallest_book(site)
@@ -100,6 +103,7 @@ def test_search():
     assert urls, f"search for {book['title']!r} found nothing"
 
 
+@pytest.mark.live
 def test_process_book_is_idempotent():
     site = site_for(SITE)
     book = smallest_book(site)
@@ -128,6 +132,7 @@ def test_process_book_is_idempotent():
     assert second_run == first_run, "second run renumbered or duplicated chapters"
 
 
+@pytest.mark.live
 def test_process_chapter_caches_and_serves_from_cache():
     site = site_for(SITE)
     book = smallest_book(site)
@@ -157,6 +162,7 @@ def test_process_chapter_caches_and_serves_from_cache():
     assert path.stat().st_mtime_ns == before, "second run re-downloaded the chapter"
 
 
+@pytest.mark.live
 def test_download_chapter(tmp_path):
     site = site_for(SITE)
     book = smallest_book(site)
@@ -168,6 +174,7 @@ def test_download_chapter(tmp_path):
     assert_chapter_file(site, target)
 
 
+@pytest.mark.live
 def test_delete_book_and_redownload():
     site = site_for(SITE)
     book = quiet_book(site)
@@ -207,6 +214,7 @@ def test_delete_book_and_redownload():
     assert_chapter_file(site, path)
 
 
+@pytest.mark.db
 def test_catalog_parses_every_page_and_dedupes(monkeypatch):
     site = site_for(SITE)
     pages = {
@@ -228,6 +236,7 @@ def test_catalog_parses_every_page_and_dedupes(monkeypatch):
     assert links == [f"{site.url}comic/aaa", f"{site.url}comic/bbb"]
 
 
+@pytest.mark.db
 def test_catalog_raises_when_a_category_page_is_blocked(monkeypatch):
     site = site_for(SITE)
     pages = {
@@ -244,6 +253,7 @@ def test_catalog_raises_when_a_category_page_is_blocked(monkeypatch):
         site.catalog()
 
 
+@pytest.mark.db
 def test_process_catalog_refuses_to_cache_an_empty_list(tmp_path, monkeypatch):
     site = site_for(SITE)
     monkeypatch.setattr(site, "catalog", lambda: [])

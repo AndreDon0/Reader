@@ -2,7 +2,8 @@ import logging
 import threading
 import time
 from collections.abc import Callable
-from fcntl import LOCK_EX, LOCK_NB, flock
+from fcntl import LOCK_EX, LOCK_NB, LOCK_SH, flock
+from functools import partial
 from pathlib import Path
 from stat import S_ISREG
 from urllib.parse import urlsplit
@@ -189,7 +190,7 @@ def download_chapter_job(chapter_id: int) -> None:
                 return
             path = cache_chapter(
                 session, chapter, chapter.book.site,
-                on_progress=lambda done, total: report_progress(chapter_id, done, total),
+                on_progress=partial(report_progress, chapter_id),
             )
         finish_download(chapter_id, failed=path is None)
     except Exception:
@@ -218,17 +219,36 @@ def cache_book(book_id):
             except BlockingIOError:
                 return
             for chapter_id in missing:
+                claimed = False
                 try:
                     with SessionLocal.begin() as session:
                         enabled = session.scalar(select(Book.download_new).where(Book.id_book == book_id))
                         if not enabled:
                             break
-                        if chapter := session.get(Chapter, chapter_id):
-                            cache_chapter(session, chapter, site)
+                        chapter = session.get(Chapter, chapter_id)
+                        if not chapter or not start_download(chapter_id):
+                            continue
+                        claimed = True
+                        cache_chapter(session, chapter, site, partial(report_progress, chapter_id))
+                    finish_download(chapter_id)
                 except Exception:
+                    if claimed:
+                        finish_download(chapter_id, failed=True)
                     logger.exception("Could not cache chapter %s", chapter_id)
     except Exception:
         logger.exception("Could not backfill book %s", book_id)
+
+
+def backfill_active(site_id, book_id):
+    """The updater and the web process share this lock, even across restarts."""
+    try:
+        with (FILES_PATH / str(site_id) / str(book_id) / ".backfill.lock").open("r") as lock:
+            flock(lock, LOCK_SH | LOCK_NB)
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        pass
+    return False
 
 
 def cache_enabled_books():

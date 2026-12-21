@@ -1,25 +1,37 @@
 import logging
 import re
+from functools import lru_cache
 from math import isfinite
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Literal
+from typing import Annotated, Literal
 from zipfile import BadZipFile, ZipFile
 
-from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse, Response
-from sqlalchemy import func, select, update
-from sqlalchemy.dialects.postgresql import insert
+from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from PIL import Image
+from pydantic import BaseModel, Field
+from sqlalchemy import BigInteger, case, cast, func, select, update
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH, insert
 from sqlalchemy.orm import joinedload
 
 from config import COVERS_PATH
 from database import SessionLocal
-from models import Book, Chapter, Followed, ReadChapter
-from sites.downloads import (cache_book, cached_file, can_download,
-                             download_chapter_job, download_status, download_statuses,
-                             staged_page, start_download)
+from models import Book, Chapter, Followed, Language, ReadChapter, user_primary_language
+from sites.downloads import (
+    backfill_active,
+    cache_book,
+    cached_file,
+    can_download,
+    download_chapter_job,
+    download_status,
+    download_statuses,
+    staged_page,
+    start_download,
+)
 from utils.cbz import IMAGE_TYPES, image_suffix
 from utils.custom_request import request
+from utils.translation import blocks
 from web.auth import profile, same_origin, sign_in_required
 from web.views import render
 
@@ -44,9 +56,14 @@ def get_chapter(session, book_id, chapter_id):
     return chapter
 
 
-def contents(session, book_id, order="asc"):
-    number = Chapter.number.desc() if order == "desc" else Chapter.number
-    return session.scalars(select(Chapter).where(Chapter.id_book == book_id).order_by(number)).all()
+@router.get("/books/{book_id}/contents")
+def contents(book_id: int):
+    with SessionLocal() as session:
+        rows = session.execute(
+            select(Chapter.id_chapter, Chapter.number, Chapter.name)
+            .where(Chapter.id_book == book_id).order_by(Chapter.number)
+        )
+        return JSONResponse([list(row) for row in rows])
 
 
 def archive_pages(archive):
@@ -58,19 +75,58 @@ def archive_pages(archive):
     )
 
 
+def download_counts(session, book):
+    match = Chapter.id_book == book.id_book
+    total = session.scalar(select(func.count()).select_from(Chapter).where(match))
+    if not book.download_new:
+        return total, 0
+    # A development server can use the same catalog as a different chapter cache.
+    # A saved path in PostgreSQL alone does not mean this server has the file.
+    paths = session.execute(select(Chapter.id_book, Chapter.id_chapter, Chapter.file_path)
+                            .where(match, Chapter.file_path.is_not(None)))
+    return total, sum(cached_file(row, book.id_site) is not None for row in paths)
+
+
+@router.get("/books/{book_id}/download-status")
+def book_download_status(book_id: int, visible: Annotated[list[int] | None, Query(max_length=80)] = None):
+    with SessionLocal() as session:
+        book = get_book(session, book_id)
+        total, stored = download_counts(session, book)
+        ready = []
+        if visible:
+            rows = session.execute(select(Chapter.id_book, Chapter.id_chapter, Chapter.file_path)
+                                   .where(Chapter.id_book == book_id, Chapter.id_chapter.in_(visible)))
+            ready = [row.id_chapter for row in rows if cached_file(row, book.id_site)]
+    return {"enabled": book.download_new, "active": backfill_active(book.id_site, book_id),
+            "stored": stored, "total": total, "ready": ready}
+
+
 @router.get("/books/{book_id}")
-def book_page(request: Request, book_id: int, order: Literal["asc", "desc"] = "asc"):
+def book_page(request: Request, book_id: int, order: Literal["asc", "desc"] = "asc",
+              page: int = Query(1, ge=1, le=1_000_000), q: str = Query("", max_length=100)):
+    page_size = 80
+    q = q.strip()
     with SessionLocal() as session:
         book = get_book(session, book_id)
         site = book.site
-        chapters = contents(session, book_id, order)
+        query = select(Chapter).where(Chapter.id_book == book_id)
+        start_chapter = session.scalar(query.order_by(Chapter.number).limit(1))
+        total, stored = download_counts(session, book)
+        if q:
+            match = Chapter.name.icontains(q, autoescape=True)
+            if q.isdecimal() and len(q) <= 9:
+                match |= Chapter.number == int(q)
+            query = query.where(match)
+        number = Chapter.number.desc() if order == "desc" else Chapter.number
+        chapters = session.scalars(query.order_by(number).offset((page - 1) * page_size).limit(page_size + 1)).all()
+        has_next = len(chapters) > page_size
+        chapters = chapters[:page_size]
         downloaded = {chapter.id_chapter for chapter in chapters if cached_file(chapter, site.id_site)}
         user = profile(request, session)
         saved = session.get(Followed, (user.id_user, book_id)) if user else None
         library_status = saved.status if saved else None
-        start_chapter = min(chapters, key=lambda chapter: chapter.number, default=None)
         continue_chapter = None
-        if user and chapters:
+        if user and start_chapter:
             continue_chapter = session.scalar(
                 select(Chapter)
                 .join(ReadChapter, ReadChapter.id_chapter == Chapter.id_chapter)
@@ -83,7 +139,8 @@ def book_page(request: Request, book_id: int, order: Literal["asc", "desc"] = "a
     return render(request, "book", book=book, site=site, chapters=chapters, order=order,
                   downloaded=downloaded, can_download=can_download(site), signed_in=user is not None,
                   library_status=library_status, start_chapter=start_chapter,
-                  continue_chapter=continue_chapter, jobs=jobs)
+                  continue_chapter=continue_chapter, jobs=jobs, page=page, has_next=has_next,
+                  query=q, total=total, stored=stored)
 
 
 @router.post("/books/{book_id}/download")
@@ -100,6 +157,8 @@ def book_download(request: Request, background: BackgroundTasks, book_id: int,
         book.download_new = enabled
     if enabled:
         background.add_task(cache_book, book_id)
+    if request.headers.get("accept") == "application/json":
+        return JSONResponse({"enabled": enabled}, status_code=202 if enabled else 200)
     return RedirectResponse(f"/books/{book_id}?order={order}", status_code=303)
 
 
@@ -114,10 +173,14 @@ def chapter_download(request: Request, background: BackgroundTasks, book_id: int
             return sign_in_required(request, target=f"/books/{book_id}")
         chapter = get_chapter(session, book_id, chapter_id)
         site = chapter.book.site
-        if cached_file(chapter, site.id_site) is None and can_download(site):
+        if cached_file(chapter, site.id_site) is None:
+            if not can_download(site):
+                raise HTTPException(409, "Downloads are unavailable for this source")
             started = start_download(chapter_id)
     if started:
         background.add_task(download_chapter_job, chapter_id)
+    if request.headers.get("accept") == "application/json":
+        return JSONResponse({"started": started}, status_code=202 if started else 200)
     return RedirectResponse(f"/books/{book_id}?order={order}#chapter-{chapter_id}", status_code=303)
 
 
@@ -128,14 +191,60 @@ def chapter_download_status(book_id: int, chapter_id: int):
         chapter = get_chapter(session, book_id, chapter_id)
         site = chapter.book.site
     status = download_status(chapter_id)
-    if status is None:
+    if status is None or status["state"] != "downloading":
+        exists = cached_file(chapter, site.id_site) is not None
+        if status and (status["state"] == "ready") == exists:
+            return status
         status = {
-            "state": "ready" if cached_file(chapter, site.id_site) else "unknown",
+            "state": "ready" if exists else "unknown",
             "elapsed": 0.0,
             "pages_done": 0,
             "pages_total": None,
         }
     return status
+
+
+def chapter_text(path, name):
+    text = path.read_text(encoding="utf-8-sig").strip()
+    heading, separator, body = text.partition("\n\n")
+    return body if separator and heading == name else text
+
+
+@lru_cache(maxsize=128)
+def page_sizes(path, modified):
+    """Reserve each page's real height before lazy images load, including on reload."""
+    sizes = []
+    with ZipFile(path) as archive:
+        for member in archive_pages(archive):
+            try:
+                with archive.open(member) as stream, Image.open(stream) as image:
+                    swapped = "exif" in image.info and image.getexif().get(274) in (5, 6, 7, 8)
+                    sizes.append(image.size[::-1] if swapped else image.size)
+            except (OSError, ValueError, Image.DecompressionBombError):
+                sizes.append((800, 1150))
+    return sizes
+
+
+def reader_view(request, session, user, book, chapter, previous, following, *,
+                content="", pages=(), stopped_at=0, positions=None, downloading=False, load_seconds=None,
+                personal=False):
+    target = None
+    if user:
+        target = session.scalar(
+            select(user_primary_language.c.language).where(user_primary_language.c.id_user == user.id_user)
+            .order_by(user_primary_language.c.language).limit(1)
+        )
+    heading = chapter.name or f"Chapter {chapter.number}"
+    base = f"/{'personal' if personal else 'books'}/{book.id_book}"
+    config = {
+        "language": book.language.value, "target": (target or Language.ENGLISH).value,
+        "account": str(user.id_user) if user else "",
+        "position": max(0, min(stopped_at, 1)) if isfinite(stopped_at) else 0,
+        "positions": positions or {}, "base": base, "downloading": downloading,
+    }
+    return render(request, "chapter", book=book, chapter=chapter, previous=previous, following=following,
+                  pages=pages, parts=blocks(heading, content) if content else [], heading=heading,
+                  personal=personal, config=config, languages=Language, load_seconds=load_seconds)
 
 
 @router.get("/books/{book_id}/chapters/{chapter_id}")
@@ -144,54 +253,71 @@ def chapter_page(request: Request, background: BackgroundTasks, book_id: int, ch
         chapter = get_chapter(session, book_id, chapter_id)
         book = chapter.book
         site = book.site
-        chapters = contents(session, book_id)
-        index = next((i for i, entry in enumerate(chapters) if entry.id_chapter == chapter_id), None)
-        if index is None:
-            raise HTTPException(404, "Chapter unavailable")
-        previous = chapters[index - 1] if index else None
-        following = chapters[index + 1] if index + 1 < len(chapters) else None
+        # Loading every chapter twice in two menus used to dwarf the actual novel.
+        ids = select(Chapter.id_chapter).where(Chapter.id_book == book_id)
+        previous, following = session.execute(select(
+            ids.where(Chapter.number < chapter.number).order_by(Chapter.number.desc()).limit(1).scalar_subquery(),
+            ids.where(Chapter.number > chapter.number).order_by(Chapter.number).limit(1).scalar_subquery(),
+        )).one()
         path = cached_file(chapter, site.id_site)
-        downloading = False
-        if path is None and can_download(site):
-            # Download in the background: the page opens at once with a progress
-            # panel, comic pages stream in as they land, and the reader reloads
-            # into the cached chapter when the download finishes.
-            if start_download(chapter_id):
-                background.add_task(download_chapter_job, chapter_id)
-            downloading = True
-        content, page_count, progress = "", 0, None
-        if not downloading:
+        downloading = path is None and can_download(site)
+        if downloading and start_download(chapter_id):
+            background.add_task(download_chapter_job, chapter_id)
+        content, pages, stopped_at, positions = "", [], 0, None
+        user = profile(request, session)
+        if path:
             try:
-                if path and path.suffix.lower() == ".cbz":
-                    with ZipFile(path) as archive:
-                        page_count = len(archive_pages(archive))
-                elif path:
-                    content = path.read_text(encoding="utf-8-sig").strip()
-                    heading, separator, body = content.partition("\n\n")
-                    if separator and heading == chapter.name:
-                        content = body
-                if (content or page_count) and (user := profile(request, session)):
-                    seen = insert(ReadChapter).values(id_user=user.id_user, id_chapter=chapter_id)
-                    stopped_at = session.scalar(seen.on_conflict_do_update(
-                        index_elements=[ReadChapter.id_user, ReadChapter.id_chapter], set_={"read_at": func.now()}
-                    ).returning(ReadChapter.stopped_at))
-                    progress = max(0, min(stopped_at, 1)) if isfinite(stopped_at) else 0
-                session.commit()
-            except (BadZipFile, OSError, ValueError):
-                session.rollback()
+                if path.suffix.lower() == ".cbz":
+                    pages = page_sizes(path, path.stat().st_mtime_ns)
+                else:
+                    content = chapter_text(path, chapter.name)
+            except (BadZipFile, OSError, ValueError, RuntimeError):
                 logger.exception("Could not open chapter %s", chapter_id)
-        load_seconds = None
-        if path is not None:
-            status = download_status(chapter_id)
-            if status and status["state"] == "ready":
-                load_seconds = status["elapsed"]
-        return render(request, "chapter", book=book, site=site, chapter=chapter, content=content,
-                      page_count=page_count, chapters=chapters, previous=previous, following=following,
-                      progress=progress, downloading=downloading, load_seconds=load_seconds)
+            if (content or pages) and user:
+                seen = insert(ReadChapter).values(id_user=user.id_user, id_chapter=chapter_id)
+                stopped_at, positions = session.execute(seen.on_conflict_do_update(
+                    index_elements=[ReadChapter.id_user, ReadChapter.id_chapter], set_={"read_at": func.now()}
+                ).returning(ReadChapter.stopped_at, ReadChapter.positions)).one()
+                session.commit()
+        job = download_status(chapter_id)
+        return reader_view(request, session, user, book, chapter, previous, following,
+                           content=content, pages=pages, stopped_at=stopped_at, positions=positions,
+                           downloading=downloading, load_seconds=job["elapsed"] if path and job and job["state"] == "ready" else None)
+
+
+class Progress(BaseModel):
+    stopped_at: float = Field(ge=0, le=1)
+    mode: str = Field(default="original", pattern=r"^(original|ruby|easy-(en|zh|ja|ko|fr|de|es|ru))$")
+    anchor: int | None = Field(default=None, ge=0, le=10_000_000)
+    fraction: float = Field(default=0, ge=0, le=1)
+    stamp: int = Field(default=0, ge=0, le=9_007_199_254_740_991)
+
+    def save(self, session, model, *filters):
+        positions = model.positions
+        saved = self.model_dump(exclude={"mode"})
+        # Merge a single mode atomically, ignoring older beacons arriving late.
+        statement = update(model).where(
+            *filters, func.coalesce(cast(positions[self.mode]["stamp"].astext, BigInteger), 0) <= self.stamp
+        )
+        # A late update for a different mode can fill in that mode's anchor
+        # without replacing the more recent progress shown on the home page.
+        newer = func.jsonb_path_exists(
+            positions, cast("$.*.stamp ? (@ > $stamp)", JSONPATH), cast({"stamp": self.stamp}, JSONB)
+        )
+        if model is ReadChapter:
+            # A late pagehide from the previous chapter must not move Continue reading backwards.
+            statement = statement.values(read_at=ReadChapter.read_at)
+        result = session.execute(statement.values(
+            stopped_at=case((newer, model.stopped_at), else_=self.stopped_at),
+            positions=func.coalesce(positions, cast({}, JSONB)).op("||")(cast({self.mode: saved}, JSONB)),
+        ).execution_options(synchronize_session=False))
+        if not result.rowcount and not session.scalar(select(select(model).where(*filters).exists())):
+            raise HTTPException(404, "Reading record unavailable")
+        return Response(status_code=204)
 
 
 @router.post("/books/{book_id}/chapters/{chapter_id}/progress", status_code=204)
-def chapter_progress(request: Request, book_id: int, chapter_id: int, stopped_at: float = Form(ge=0, le=1)):
+def chapter_progress(request: Request, book_id: int, chapter_id: int, progress: Annotated[Progress, Form()]):
     if not same_origin(request):
         raise HTTPException(403)
     with SessionLocal.begin() as session:
@@ -201,14 +327,29 @@ def chapter_progress(request: Request, book_id: int, chapter_id: int, stopped_at
         matching_chapter = select(Chapter.id_chapter).where(
             Chapter.id_book == book_id, Chapter.id_chapter == chapter_id
         ).exists()
-        result = session.execute(
-            update(ReadChapter).where(
-                ReadChapter.id_user == user.id_user, ReadChapter.id_chapter == chapter_id, matching_chapter,
-            ).values(stopped_at=stopped_at, read_at=ReadChapter.read_at)
-        )
-        if not result.rowcount:
-            raise HTTPException(404, "Reading record unavailable")
-    return Response(status_code=204)
+        return progress.save(session, ReadChapter, ReadChapter.id_user == user.id_user,
+                             ReadChapter.id_chapter == chapter_id, matching_chapter)
+
+
+def image_data(path, page, staged=None):
+    if path and path.suffix.lower() == ".cbz":
+        try:
+            with ZipFile(path) as archive:
+                pages = archive_pages(archive)
+                if 1 <= page <= len(pages) and pages[page - 1].file_size <= 32 * 1024 * 1024:
+                    data = archive.read(pages[page - 1])
+                    if image_suffix(data):
+                        return data
+        except (BadZipFile, OSError, RuntimeError):
+            logger.exception("Could not open image %s", page)
+    if staged is not None:
+        try:
+            data = staged.read_bytes()
+            if image_suffix(data):
+                return data
+        except OSError:
+            pass
+    raise HTTPException(404, "Page unavailable")
 
 
 @router.get("/books/{book_id}/chapters/{chapter_id}/pages/{page}")
@@ -216,28 +357,10 @@ def chapter_image(book_id: int, chapter_id: int, page: int):
     with SessionLocal() as session:
         chapter = get_chapter(session, book_id, chapter_id)
         path = cached_file(chapter, chapter.book.id_site)
-        staged = staged_page(chapter, chapter.book.id_site, page)
-    if path and path.suffix.lower() == ".cbz":
-        try:
-            with ZipFile(path) as archive:
-                pages = archive_pages(archive)
-                if 1 <= page <= len(pages):
-                    data = archive.read(pages[page - 1])
-                    if suffix := image_suffix(data):
-                        return Response(data, media_type=IMAGE_TYPES[suffix], headers={"X-Content-Type-Options": "nosniff"})
-        except (BadZipFile, OSError, RuntimeError):
-            logger.exception("Could not open image %s of chapter %s", page, chapter_id)
-    if staged is not None:
-        # Pages served straight from the staging directory while the chapter
-        # archive is still downloading — this is what makes the first pages
-        # openable before the whole chapter is here.
-        try:
-            data = staged.read_bytes()
-        except OSError:
-            data = b""
-        if suffix := image_suffix(data):
-            return Response(data, media_type=IMAGE_TYPES[suffix], headers={"X-Content-Type-Options": "nosniff"})
-    raise HTTPException(404, "Page unavailable")
+        staged = None if path else staged_page(chapter, chapter.book.id_site, page)
+    data = image_data(path, page, staged)
+    return Response(data, media_type=IMAGE_TYPES[image_suffix(data)],
+                    headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"})
 
 
 COVER_NAME = re.compile(r"\d+\.(?:jpg|jpeg|png|gif|webp|avif)")

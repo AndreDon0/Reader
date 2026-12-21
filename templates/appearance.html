@@ -1,0 +1,19 @@
+<form id="preferences">
+    <fieldset class="paper-options">
+        <legend>Page color</legend>
+        {% for value, label in (("paper", "Paper"), ("sand", "Sepia"), ("night", "Night")) %}
+            <label data-paper="{{ value }}"><input type="radio" name="paper" value="{{ value }}">{{ label }}</label>
+        {% endfor %}
+    </fieldset>
+    <label>Typeface
+        <select name="face"><option value="serif">Serif</option><option value="sans">Sans serif</option></select>
+    </label>
+    {% for name, label, low, high, step, unit in (("size","Text size",15,36,1,"px"), ("leading","Line spacing",1.4,2.4,0.05,""), ("width","Page width",500,1100,20,"px")) %}
+    <label>{{ label }}
+        <input type="range" id="{{ name }}" name="{{ name }}" min="{{ low }}" max="{{ high }}" step="{{ step }}">
+        <output for="{{ name }}" data-unit="{{ unit }}"></output>
+    </label>
+    {% endfor %}
+    <label>Tap words for translation<input type="checkbox" name="tap"></label>
+    <button class="action" type="reset">Reset to defaults</button>
+</form>

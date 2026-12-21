@@ -4,7 +4,14 @@
 {% block content %}
 <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
     <h1 class="text-xl font-semibold">Catalog</h1>
-    <form action="/catalog" class="flex items-center gap-2 text-sm">
+    <form action="/catalog" class="flex flex-wrap items-center gap-2 text-sm">
+        <label for="catalog-language" class="sr-only">Filter by language</label>
+        <select id="catalog-language" name="language" class="rounded-lg border border-[#d9e6e0] bg-white px-3 py-2">
+            <option value="">All languages</option>
+            {% for choice in languages %}
+                <option value="{{ choice.value }}" {% if choice == language %}selected{% endif %}>{{ choice.name.title() }}</option>
+            {% endfor %}
+        </select>
         <label for="catalog-site" class="sr-only">Filter by site</label>
         <select id="catalog-site" name="site" class="rounded-lg border border-[#d9e6e0] bg-white px-3 py-2">
             <option value="0">All sites</option>
@@ -22,7 +29,7 @@
 {% endif %}
 {% if page > 1 or has_next %}
     <nav aria-label="Catalog pages" class="mt-6 flex gap-4 text-sm font-semibold text-teal-800">
-        {% set query = ('site=' ~ site ~ '&') if site else '' %}
+        {% set query = ('site=' ~ site ~ '&' if site else '') ~ ('language=' ~ language.value ~ '&' if language else '') %}
         {% if page > 1 %}<a href="?{{ query }}page={{ page - 1 }}" class="hover:underline">Previous page</a>{% endif %}
         {% if has_next %}<a href="?{{ query }}page={{ page + 1 }}" class="hover:underline">Next page</a>{% endif %}
     </nav>

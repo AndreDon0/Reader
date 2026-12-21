@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Reading settings · Reader{% endblock %}
+
+{% block content %}
+<div class="settings-grid">
+    <section>
+        <div class="section-title"><h1>Reading settings</h1></div>
+        <p class="subtle">Saved in this browser. You can also adjust these while reading.</p>
+        {% include "appearance.html" %}
+        <a href="/account#language-preferences" class="account-link">Set the default translation language in Account →</a>
+    </section>
+    <article class="reading-preview reading-theme">
+        <p class="eyebrow">Preview</p>
+        <h2>A quiet morning</h2>
+        <p>Just before sunrise, the first train rolled into the station. A reader by the window turned a page.</p>
+        <p lang="zh">天刚蒙蒙亮，第一班列车驶入了车站。窗边的读者翻了一页书。</p>
+    </article>
+</div>
+{% endblock %}
+{% block scripts %}<script type="module" src="/static/preferences.js"></script>{% endblock %}

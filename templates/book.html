@@ -3,162 +3,116 @@
 {% from "library_control.html" import library_control %}
 {% block title %}{{ book.title }} · Reader{% endblock %}
 {% block content %}
-{% set button = 'inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-[#d9e6e0] bg-white px-3 py-2 text-sm font-semibold text-teal-800 hover:bg-teal-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700' %}
-{% set primary = 'inline-flex min-h-9 items-center justify-center gap-2 rounded-lg bg-teal-700 px-3 py-2 text-sm font-semibold text-white hover:bg-teal-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700' %}
+{% set base = '/books/' ~ book.id_book %}
 {% set return_to = request.url.path ~ ('?' ~ request.url.query if request.url.query else '') %}
-<div class="mx-auto max-w-5xl">
-    <section class="grid grid-cols-[112px_minmax(0,1fr)] items-start gap-x-4 gap-y-5 sm:grid-cols-[200px_minmax(0,1fr)] sm:gap-x-8">
-        <div class="relative grid aspect-[4/5] place-items-center overflow-hidden rounded-2xl bg-teal-100 text-teal-700 ring-1 ring-inset ring-black/10">
-            {{ icon("book", 38) }}
+<div class="book-page">
+    <section class="book-intro">
+        <div class="book-jacket">
+            <div class="cover-type cover-{{ book.id_book % 6 }}">
+                <span lang="{{ book.language.value }}">{{ book.title }}</span>{{ icon("book", 22) }}
+            </div>
             {% if book.cover_url or book.cover_path %}
                 <img src="/covers/{{ book.id_book }}" alt="" onerror="this.remove()" class="absolute inset-0 size-full object-cover">
             {% endif %}
         </div>
-        <div class="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
-            <div class="min-w-0">
-                <div class="flex flex-wrap items-center gap-2">
-                    <a href="/catalog?site={{ site.id_site }}" class="text-sm font-semibold text-teal-800 hover:underline">{{ site.name }}</a>
-                    <span class="rounded-full bg-teal-100 px-2.5 py-1 text-xs font-semibold text-teal-950">{{ book.type.value|capitalize }}</span>
-                </div>
-                <h1 class="mt-1 font-[family-name:var(--font-reader-display)] text-4xl leading-none wrap-break-word sm:text-6xl">{{ book.title }}</h1>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-                {% if continue_chapter %}
-                    <a href="/books/{{ book.id_book }}/chapters/{{ continue_chapter.id_chapter }}" class="{{ primary }}">{{ icon("next", 16) }} Continue reading</a>
-                {% endif %}
-                {% if start_chapter %}
-                    <a href="/books/{{ book.id_book }}/chapters/{{ start_chapter.id_chapter }}"
-                       class="{{ primary if not continue_chapter else button }}">{{ icon("book", 16) }} Start reading</a>
-                {% endif %}
-                {% if signed_in %}
-                    {{ library_control(book, library_status, return_to, statuses) }}
-                {% else %}
-                    <a href="/login?next={{ return_to|urlencode }}" class="{{ button }}">{{ icon("bookmark", 16) }} Sign in to add to library</a>
-                {% endif %}
-                {% if signed_in and (can_download or book.download_new) %}
-                    <form action="/books/{{ book.id_book }}/download" method="post">
-                        <input type="hidden" name="order" value="{{ order }}">
-                        <button name="enabled" value="{{ 'false' if book.download_new else 'true' }}" aria-pressed="{{ 'true' if book.download_new else 'false' }}"
-                                class="{{ button }} cursor-pointer {{ 'bg-teal-100' if book.download_new }}">
-                            {{ icon("check" if book.download_new else "download", 17) }}
-                            {{ 'Auto-download on' if book.download_new else 'Download book' }}
-                        </button>
-                    </form>
-                {% elif can_download %}
-                    <a href="/login?next=/books/{{ book.id_book }}" class="{{ button }}">Sign in to download book</a>
-                {% elif chapters|length > downloaded|length %}
-                    <p class="text-sm text-[#4d6661]">Downloads are unavailable for this source.</p>
-                {% endif %}
-            </div>
-            {% if book.download_new %}
-                <p class="basis-full text-sm text-[#4d6661]">{{ downloaded|length }} of {{ chapters|length }} chapters cached. New chapters download automatically.</p>
-            {% endif %}
-            <dl class="grid basis-full grid-cols-2 gap-x-5 gap-y-3 border-t border-[#d9e6e0] pt-4 min-[460px]:grid-cols-3 sm:grid-cols-6">
-                {% for label, value in (('Rating', book.rating), ('Rated', book.rated), ('Rank', book.rank), ('Views', book.views), ('Likes', book.likes), ('Bookmarked', book.bookmarked)) %}
-                    {% if value is not none %}
-                        <div><dt class="text-xs text-[#4d6661]">{{ label }}</dt><dd class="font-semibold tabular-nums">{{ '{:,}'.format(value) }}</dd></div>
-                    {% endif %}
+        <div class="book-info">
+            <p class="eyebrow"><a href="/catalog?site={{ site.id_site }}">{{ site.name }}</a> · {{ book.type.value }} · {{ book.language.name }}</p>
+            <h1 lang="{{ book.language.value }}">{{ book.title }}</h1>
+            <p class="subtle">{{ total }} {{ 'chapter' if total == 1 else 'chapters' }}{% if book.status.value != 'unknown' %} · {{ book.status.value|capitalize }}{% endif %}</p>
+            {% if book.description %}<p class="book-description" lang="{{ book.language.value }}">{{ book.description }}</p>{% endif %}
+            {% if book.rating is not none or book.views is not none or book.likes is not none %}
+            <div class="book-stats">
+                {% for label, value in (('Rating', book.rating), ('Rated', book.rated), ('Rank', book.rank), ('Views', book.views), ('Likes', book.likes), ('Bookmarks', book.bookmarked)) %}
+                    {% if value is not none %}<span>{{ label }} <b>{{ '{:,}'.format(value) }}</b></span>{% endif %}
                 {% endfor %}
-            </dl>
+            </div>
+            {% endif %}
+        </div>
+        <div class="book-actions">
+            {% if continue_chapter %}
+                <a href="{{ base }}/chapters/{{ continue_chapter.id_chapter }}" class="action primary">{{ icon("next", 16) }} Continue reading</a>
+            {% endif %}
+            {% if start_chapter %}
+                <a href="{{ base }}/chapters/{{ start_chapter.id_chapter }}" class="action {{ 'primary' if not continue_chapter }}">{{ icon("book", 17) }} Start reading</a>
+            {% endif %}
+            {% if signed_in %}
+                {{ library_control(book, library_status, return_to, statuses) }}
+            {% else %}
+                <a href="/login?next={{ return_to|urlencode }}" class="action">{{ icon("bookmark", 16) }} Sign in to save</a>
+            {% endif %}
         </div>
     </section>
-
-    {% if book.description %}
-        <section aria-labelledby="description-heading" class="mt-7 rounded-2xl border border-[#d9e6e0] bg-white p-5 sm:p-6">
-            <h2 id="description-heading" class="mb-2 text-lg font-semibold">Description</h2>
-            <p class="leading-relaxed whitespace-pre-line text-[#4d6661]">{{ book.description }}</p>
-        </section>
-    {% endif %}
-
-    <section aria-labelledby="contents-heading" class="mt-7 rounded-2xl border border-[#d9e6e0] bg-white">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#d9e6e0] px-5 py-3 sm:px-6">
-            <div class="flex items-baseline gap-3">
-                <h2 id="contents-heading" class="text-lg font-semibold">Chapters</h2>
-                <span class="text-sm tabular-nums text-[#4d6661]">{{ chapters|length }}</span>
+    {% if total and (can_download or book.download_new) and signed_in %}
+    <section class="auto-download" aria-label="Book downloads">
+        <div>
+            <p class="font-semibold">Auto-download</p>
+            <p class="subtle">Save existing and new chapters on the shared Reader server.</p>
+            <div id="book-progress" {% if not book.download_new %}hidden{% endif %}>
+                <progress aria-label="Book download" value="{{ stored }}" max="{{ total }}"></progress>
+                <span role="status">{{ stored }} of {{ total }} saved</span>
             </div>
-            {% if chapters|length > 1 %}
-                <a href="?order={{ 'desc' if order == 'asc' else 'asc' }}#contents-heading" class="{{ button }}"
-                   aria-label="Switch to {{ 'last' if order == 'asc' else 'first' }} chapter first">{{ 'First chapter first' if order == 'asc' else 'Last chapter first' }} {{ icon("chevron", 14) }}</a>
+        </div>
+        <form id="auto-form" action="{{ base }}/download" method="post">
+            <input type="hidden" name="order" value="{{ order }}">
+            <button class="action" name="enabled" value="{{ 'false' if book.download_new else 'true' }}" aria-pressed="{{ 'true' if book.download_new else 'false' }}">
+                {{ icon("download", 17) }} <span>{{ 'Turn off' if book.download_new else 'Download all' }}</span>
+            </button>
+        </form>
+    </section>
+    {% endif %}
+    <section class="book-contents" aria-labelledby="contents-heading">
+        <div class="chapter-filter">
+            <h2 id="contents-heading">Chapters <span>{{ total }}</span></h2>
+            {% if total > 1 %}
+            <form action="{{ base }}#contents-heading">
+                <input type="hidden" name="order" value="{{ order }}">
+                <input type="search" name="q" value="{{ query }}" placeholder="Name or number" maxlength="100" aria-label="Find chapter">
+                <button aria-label="Search chapters">{{ icon("search", 18) }}</button>
+            </form>
+            <a href="?order={{ 'desc' if order == 'asc' else 'asc' }}&q={{ query|urlencode }}#contents-heading" class="action"
+               aria-label="Switch to {{ 'last' if order == 'asc' else 'first' }} chapter first">{{ 'Oldest first' if order == 'asc' else 'Newest first' }} {{ icon("chevron", 14) }}</a>
             {% endif %}
         </div>
+        {% if query %}<p class="px-5 py-3 text-sm">Results for “{{ query }}” · <a class="underline" href="?order={{ order }}#contents-heading">Clear search</a></p>{% endif %}
         {% if chapters %}
-            {% set jobs = jobs|default({}) %}
-            <ol class="divide-y divide-[#d9e6e0]">
-                {% for chapter in chapters %}
-                    {% set job = jobs.get(chapter.id_chapter) if chapter.id_chapter not in downloaded else none %}
-                    <li id="chapter-{{ chapter.id_chapter }}" class="px-5 py-2.5 sm:px-6">
-                        <div class="flex items-center justify-between gap-3">
-                            <a href="/books/{{ book.id_book }}/chapters/{{ chapter.id_chapter }}" class="min-w-0 grow rounded-sm py-1 font-medium wrap-break-word hover:text-teal-800 hover:underline focus-visible:outline-2 focus-visible:outline-teal-700">{{ chapter.name or 'Chapter ' ~ chapter.number }}</a>
-                            {% if chapter.id_chapter in downloaded %}
-                                <span title="Cached" aria-label="Cached" class="grid size-9 shrink-0 place-items-center text-teal-700">{{ icon("check", 17) }}</span>
-                            {% elif signed_in and can_download %}
-                                <div class="flex shrink-0 items-center gap-2">
-                                    <form data-download-form {% if job %}hidden{% endif %} action="/books/{{ book.id_book }}/chapters/{{ chapter.id_chapter }}/download" method="post">
-                                        <input type="hidden" name="order" value="{{ order }}">
-                                        <button aria-label="Download {{ chapter.name or 'chapter ' ~ chapter.number }}" title="Download chapter" class="{{ button }} cursor-pointer">{{ icon("download", 16) }}</button>
-                                    </form>
-                                    {% if job %}
-                                        <span data-cached hidden title="Cached" aria-label="Cached" class="grid size-9 place-items-center text-teal-700">{{ icon("check", 17) }}</span>
-                                        <span data-failed hidden class="text-xs font-semibold text-red-700">Download failed</span>
-                                    {% endif %}
-                                </div>
-                            {% endif %}
-                        </div>
-                        {% if job %}
-                            <p data-download-progress data-status-url="/books/{{ book.id_book }}/chapters/{{ chapter.id_chapter }}/download-status"
-                               class="mt-1 flex items-center gap-2 text-xs text-[#4d6661]">
-                                <span class="inline-block size-3 animate-spin rounded-full border-2 border-teal-200 border-t-teal-700" aria-hidden="true"></span>
-                                <span data-download-label>Downloading…</span>
-                            </p>
-                        {% endif %}
-                    </li>
-                {% endfor %}
-            </ol>
+        <ol>
+            {% for chapter in chapters %}
+                {% set id = chapter.id_chapter %}
+                {% set cached = id in downloaded %}
+                {% set job = jobs.get(id) if not cached else none %}
+                <li id="chapter-{{ id }}" class="chapter-row" {% if continue_chapter and id == continue_chapter.id_chapter %}aria-current="true"{% endif %}>
+                    <a href="{{ base }}/chapters/{{ id }}">
+                        <span class="chapter-no">{{ chapter.number }}</span>
+                        <span lang="{{ book.language.value }}">{{ chapter.name or 'Chapter ' ~ chapter.number }}</span>
+                    </a>
+                    {% if signed_in and can_download and not cached %}
+                    <form data-download-form action="{{ base }}/chapters/{{ id }}/download" method="post"
+                          {% if job %}data-state="{{ job.state }}"{% endif %}>
+                        <span role="status" data-download-label></span>
+                        <input type="hidden" name="order" value="{{ order }}">
+                        <button class="action" aria-label="Download {{ chapter.name or 'chapter ' ~ chapter.number }}" title="Download chapter">
+                            {{ icon("download", 17) }}
+                        </button>
+                    </form>
+                    {% endif %}
+                    <span data-cached {% if not cached %}hidden{% endif %} title="Saved on Reader">{{ icon("check", 17) }} Saved</span>
+                </li>
+            {% endfor %}
+        </ol>
         {% else %}
-            <p class="px-5 py-4 text-sm text-[#4d6661]">No chapters available.</p>
+            <p class="p-5 text-sm text-[#4d6661]">No {{ 'matching' if query else 'available' }} chapters.</p>
+        {% endif %}
+        {% if page > 1 or has_next %}
+            <nav aria-label="Chapter pages">
+                {% set prefix = '?order=' ~ order ~ '&q=' ~ query|urlencode ~ '&page=' %}
+                {% if page > 1 %}<a class="action" href="{{ prefix }}{{ page - 1 }}#contents-heading">{{ icon("previous", 16) }} Previous</a>{% endif %}
+                <span>Page {{ page }}</span>
+                {% if has_next %}<a class="action" href="{{ prefix }}{{ page + 1 }}#contents-heading">Next {{ icon("next", 16) }}</a>{% endif %}
+            </nav>
         {% endif %}
     </section>
 </div>
 {% endblock %}
 {% block scripts %}
-{% if jobs %}
-<script>
-    // Update each downloading chapter row in place; no reload, so the reader
-    // keeps their place in the list while the download runs.
-    (() => {
-        const rows = [...document.querySelectorAll("[data-download-progress]")];
-        if (!rows.length) return;
-        const poll = async (row) => {
-            let status;
-            try {
-                const response = await fetch(row.dataset.statusUrl);
-                status = await response.json();
-            } catch {
-                setTimeout(() => poll(row), 4000);
-                return;
-            }
-            if (status.state === "downloading") {
-                const pages = status.pages_total ? ` · ${status.pages_done}/${status.pages_total} pages` : "";
-                row.querySelector("[data-download-label]").textContent = `Downloading${pages} · ${Math.round(status.elapsed)}s`;
-                setTimeout(() => poll(row), 1500);
-                return;
-            }
-            row.remove();
-            const item = row.closest("li");
-            const form = item.querySelector("[data-download-form]");
-            const cached = item.querySelector("[data-cached]");
-            const failed = item.querySelector("[data-failed]");
-            if (status.state === "ready") {
-                if (form) form.hidden = true;
-                if (failed) failed.hidden = true;
-                if (cached) cached.hidden = false;
-            } else {
-                if (form) form.hidden = false;
-                if (failed) failed.hidden = false;
-            }
-        };
-        rows.forEach(poll);
-    })();
-</script>
-{% endif %}
+{% if signed_in %}<script type="module" src="/static/downloads.js"></script>{% endif %}
 {% endblock %}

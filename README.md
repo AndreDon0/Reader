@@ -1,27 +1,61 @@
-# Project for learning how to read different languages.
+# Reader
 
-> Written partly by AI, reviewed by human
+Reader follows novel and comic releases and caches chapters on the server when opened. Sign in to resume reading across devices, import personal books, or use the language tools. The catalog and imports support Chinese, English, Russian, Japanese, Korean, French, German and Spanish.
 
-It include site what download from other sites their new releases and display it in real time. After reader choosed their title for read, site download chapter and chapter after this from available sites and cache it.
+## Reading tools
 
-Also it provide dictionary and helpfull AI assistant.
+- Set a default translation language under **Account**. The language menu in a chapter overrides it for that book in the current browser.
+- Tap a word to see its meaning, pronunciation, usage and components. Hold or Shift-click for a sentence. Select a phrase inside a paragraph and press Enter to study it. Adjust the edges with + and −, tap a component, listen at normal or slow speed, or ask about the passage. Playback uses voices available in the browser.
+- **Easy Read** translates the title and paragraphs in order. **Pīnyīn** or **Pronunciation** adds readings above the original words. Stop, retry or return to Original at any time. Reloading a finished mode restores that view. New chapters open in Original.
+- In comics, enable **Tap to translate** to scan nearby pages. Tap highlighted dialogue for a word or hold for the whole bubble. OCR runs on the Reader server. RapidOCR includes the main model and may fetch extra weights on the first Korean or Russian scan.
+- **Library → Import a book** accepts TXT or EPUB up to 32 MB. Choose the source language and, if needed, the TXT encoding. Reader stores text in spine order for EPUB and detects chapter headings in TXT. Imports are private to the account. Reopening identical bytes resumes the existing book. Removal deletes its text, progress and saved translations.
+- **Aa** adjusts the typeface, size, spacing, width, colors and tap behavior. These preferences stay in your browser. The browser and PostgreSQL remember paragraph or page anchors separately for each reading mode and Easy Read language.
+
+The server sends the selected text, nearby context, book and chapter names, and any relevant question or previous answer to the configured OpenAI-compatible model. Easy Read also supplies the previous translated passage. All linguistic answers use this model. There is no dictionary or second translation provider. Successful results are cached per account, model, prompt, target and context. If the server is busy, cached answers still work and the original text remains available.
+
+## Local setup and verification
+
+Use Python 3.14, uv, Node.js with npm, and a development PostgreSQL database owned by the `reader` role. Set these values in an untracked `.env` at the repository root. Replace the sample host and secrets. Exported environment variables take precedence.
+
+```dotenv
+DATABASE_IP=127.0.0.1
+DATABASE_PORT=5432
+DATABASE_NAME=reader_dev
+DATABASE_PASSWORD=replace-with-development-password
+READER_FILES_PATH=tmp/reader/files
+READER_COVERS_PATH=tmp/reader/covers
+READER_LLM_BASE_URL=http://your-lan-host:8081/v1
+READER_LLM_MODEL=qwen4
+READER_SESSION_SECRET=replace-with-a-persistent-random-secret
+```
+
+Generate the session secret once with `python3 -c 'import secrets; print(secrets.token_hex(48))'` and reuse it across restarts and workers. A sign-in lasts 30 days. Changing the password or secret invalidates previous cookies. With no secret, a random process key expires on restart. The legacy `POSTGRES_PASSWORD` variable is accepted. The default file root is `/srv/storage/reader/files` and covers default to its sibling `covers` directory. `VPN_SUBSCRIPTION_URL` is optional for source downloads. Model calls use the configured address directly.
+
+First check the target database. Run Alembic against the development database before starting FastAPI.
+
+```sh
+uv sync --frozen
+uv run python -c 'from config import DATABASE_URL; print(DATABASE_URL.render_as_string(hide_password=True))'
+uv run alembic current
+uv run alembic upgrade head
+uv run alembic check
+npm ci
+npm run css
+npm test
+uv run fastapi dev main.py --host 127.0.0.1 --port 8000
+```
+
+Open [Reader](http://127.0.0.1:8000), register a development account and import a short TXT. Try a word, a sentence, a follow-up question and Easy Read. Scroll, reload and verify the same paragraph returns. In a cached comic, enable translation and try a highlighted bubble. Rebuild `static/css/style.css` with `npm run css` after template, script or style changes, or leave `npm run css:watch` running.
+
+Revision `9b16c27e38f0` records each book’s latest release in `book_release`. PostgreSQL statement triggers refresh affected titles as chapters change, including bulk updates and deletes. The home page reads 12 releases at a time from this table. Progress, private books and study results live in PostgreSQL. Downloaded catalog chapters, covers and OCR model weights stay on disk. A downgrade removes the new tables and saved state. Only test rollback on a disposable database.
 
 ## Services
 
-Both services run from /home/andredon/Reader as user andredon and are enabled on boot:
+The existing Linux deployment runs from `/home/andredon/Reader` as `andredon`.
 - reader_site.service — the web app: fastapi run main.py --host 0.0.0.0 --port 8000
 - reader_update_new.service — the release updater: update_new.py (spawns xray for the VPN pool)
 
-## Useful commands
-
-```
-npx @tailwindcss/cli -i ./static/css/input.css -o ./static/css/style.css --watch
-```
-
-```
-uv run fastapi dev main.py
-uv run fastapi dev main.py --host 0.0.0.0 --port 8000
-```
+### Service commands
 
 ```
 sudo systemctl enable --now reader_site.service reader_update_new.service
@@ -52,36 +86,19 @@ The crawls are long: UUKAN fetches hundreds of listing pages plus one pass per b
 
 ## Tests
 
-The suite probes every registered source against the live site and the real
-database — the same code paths the deployed services use:
-
-```
-uv run pytest            # every source, except the slow catalog crawls
-uv run pytest -m slow    # only the full catalog crawls (minutes, many requests)
+```sh
+uv run pytest -q
+uv run pytest -m db -q
+npm test
 ```
 
-- Destructive tests delete and re-create one book per source, but only books
-  that no user follows, nobody has read, and auto-download is off.
-- They need the same `.env` and database as the deployed services.
-- A page the site refuses from this host (PIGMH's WAF, HTTP 403) makes the
-  test skip with a reason, not fail.
-- Load-time probes (`tests/test_load_times.py`) time every part of every
-  site — landing, feed, search, book page, chapter page, first image — and
-  print a table after the run.
-- Page-load probes (`tests/test_page_load_times.py`) time every page of the
-  web app itself — main, catalog, search, book, chapter, history, library,
-  account — through TestClient (signed-in pages on a throwaway account that
-  is removed after the run) and fail anything slower than one second.
-- Updater service tests (`tests/test_updater_service.py`) watch the deployed
-  pipeline, not just the code: the updater waits for the database at boot
-  instead of crashing, pool workers are daemon threads (a crashed updater
-  must exit so systemd can restart it), a subprocess with an unreachable
-  database stays alive and logs, and the running service's log must stay
-  fresh — a stale log fails with the restart command.
+The default Python suite runs offline. The `db` group exercises migrations, accounts, private imports, progress, OCR, caching and page timings on a migrated **development** database. Page probes use a temporary account and need catalog data for book and chapter measurements. Model tests use controlled responses. A live translation requires the configured server to accept inference requests at `/chat/completions`.
+
+Use `-m live` only with a disposable copy of the database and chapter files. These source tests can delete and recreate catalog entries. The `slow` group crawls full catalogs. The `deployment` group checks the running systemd updater. None of those groups runs by default.
 
 ## To do list
 
-All items done on 2026-12-14; kept for reference.
+Historical notes and requests. See the sections above for current behavior.
 
 - [x] Chapter load marker / page-by-page opening — chapters download in the background: the page opens at once with a live progress panel (elapsed time, pages landed so far), comic pages stream in as they arrive, and a "Downloaded in Ns" marker follows the first load.
 - [x] Covers for novels — the thumbnail server blackholes this host's IP, and the VPN pool silently dropped 8 of 9 subscription entries (XHTTP transport), leaving one flaky route. The pool now parses XHTTP, so covers fetch and cache again.
