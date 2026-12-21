@@ -12,7 +12,8 @@
                 <span lang="{{ book.language.value }}">{{ book.title }}</span>{{ icon("book", 22) }}
             </div>
             {% if book.cover_url or book.cover_path %}
-                <img src="/covers/{{ book.id_book }}" alt="" onerror="this.remove()" class="absolute inset-0 size-full object-cover">
+                <img data-cover="/covers/{{ book.id_book }}" alt="" loading="lazy" decoding="async"
+                     class="absolute inset-0 size-full object-cover opacity-0">
             {% endif %}
         </div>
         <div class="book-info">
@@ -30,7 +31,9 @@
         </div>
         <div class="book-actions">
             {% if continue_chapter %}
-                <a href="{{ base }}/chapters/{{ continue_chapter.id_chapter }}" class="action primary">{{ icon("next", 16) }} Continue reading</a>
+                <a href="{{ base }}/chapters/{{ continue_chapter.id_chapter }}" class="action primary">
+                    {{ icon("next", 16) }} Continue reading · Ch. {{ continue_chapter.number }}
+                </a>
             {% endif %}
             {% if start_chapter %}
                 <a href="{{ base }}/chapters/{{ start_chapter.id_chapter }}" class="action {{ 'primary' if not continue_chapter }}">{{ icon("book", 17) }} Start reading</a>
@@ -42,22 +45,25 @@
             {% endif %}
         </div>
     </section>
-    {% if total and (can_download or book.download_new) and signed_in %}
+    {% if total and downloads %}
     <section class="auto-download" aria-label="Book downloads">
         <div>
-            <p class="font-semibold">Auto-download</p>
-            <p class="subtle">Save existing and new chapters on the shared Reader server.</p>
-            <div id="book-progress" {% if not book.download_new %}hidden{% endif %}>
-                <progress aria-label="Book download" value="{{ stored }}" max="{{ total }}"></progress>
-                <span role="status">{{ stored }} of {{ total }} saved</span>
-            </div>
+            <h2>Downloads <span id="auto-state">Auto {{ 'on' if book.download_new else 'off' }}</span></h2>
+            <p class="subtle">Save existing and new chapters on the shared Reader server. Pausing keeps saved chapters.</p>
         </div>
         <form id="auto-form" action="{{ base }}/download" method="post">
             <input type="hidden" name="order" value="{{ order }}">
-            <button class="action" name="enabled" value="{{ 'false' if book.download_new else 'true' }}" aria-pressed="{{ 'true' if book.download_new else 'false' }}">
-                {{ icon("download", 17) }} <span>{{ 'Turn off' if book.download_new else 'Download all' }}</span>
+            <button class="action" id="retry-missing" name="enabled" value="true" hidden>Retry missing</button>
+            <button class="action" id="auto-toggle" name="enabled" value="{{ 'false' if book.download_new else 'true' }}">
+                {{ icon("download", 17) }} {{ icon("pause", 17) }}
+                <span>{{ 'Pause' if book.download_new else 'Download all' }}</span>
             </button>
         </form>
+        <div id="book-progress" data-status='{{ downloads|tojson }}'>
+            <progress aria-label="Chapters saved" value="{{ downloads.stored }}" max="{{ total }}"></progress>
+            <span>{{ downloads.stored }} of {{ total }} saved</span>
+            <span role="status"></span>
+        </div>
     </section>
     {% endif %}
     <section class="book-contents" aria-labelledby="contents-heading">
@@ -79,19 +85,26 @@
             {% for chapter in chapters %}
                 {% set id = chapter.id_chapter %}
                 {% set cached = id in downloaded %}
-                {% set job = jobs.get(id) if not cached else none %}
                 <li id="chapter-{{ id }}" class="chapter-row" {% if continue_chapter and id == continue_chapter.id_chapter %}aria-current="true"{% endif %}>
                     <a href="{{ base }}/chapters/{{ id }}">
                         <span class="chapter-no">{{ chapter.number }}</span>
-                        <span lang="{{ book.language.value }}">{{ chapter.name or 'Chapter ' ~ chapter.number }}</span>
+                        <span>
+                            <span lang="{{ book.language.value }}">{{ chapter.name or 'Chapter ' ~ chapter.number }}</span>
+                            {% if continue_chapter and id == continue_chapter.id_chapter %}
+                                <small>Last read · {{ (continue_progress * 100)|round|int }}%</small>
+                            {% endif %}
+                        </span>
                     </a>
-                    {% if signed_in and can_download and not cached %}
-                    <form data-download-form action="{{ base }}/chapters/{{ id }}/download" method="post"
-                          {% if job %}data-state="{{ job.state }}"{% endif %}>
-                        <span role="status" data-download-label></span>
+                    {% if signed_in and can_download %}
+                    <form data-download-form="{{ id }}" action="{{ base }}/chapters/{{ id }}/download" method="post"
+                          {% if cached %}hidden{% endif %}>
+                        <div class="row-meter" hidden>
+                            <span role="status" data-download-label></span>
+                            <progress aria-label="Chapter {{ chapter.number }} download"></progress>
+                        </div>
                         <input type="hidden" name="order" value="{{ order }}">
-                        <button class="action" aria-label="Download {{ chapter.name or 'chapter ' ~ chapter.number }}" title="Download chapter">
-                            {{ icon("download", 17) }}
+                        <button class="action" aria-label="Download chapter {{ chapter.number }}" title="Download chapter">
+                            {{ icon("download", 17) }}<span hidden>Retry</span>
                         </button>
                     </form>
                     {% endif %}
@@ -114,5 +127,5 @@
 </div>
 {% endblock %}
 {% block scripts %}
-{% if signed_in %}<script type="module" src="/static/downloads.js"></script>{% endif %}
+{% if total and downloads %}<script type="module" src="/static/downloads.js"></script>{% endif %}
 {% endblock %}

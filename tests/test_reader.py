@@ -1,7 +1,7 @@
 """Integration checks on a migrated development database, rolled back after each test."""
 
 from concurrent.futures import Future, ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from secrets import token_hex
 from threading import Event
@@ -16,9 +16,18 @@ from sqlalchemy import select
 import config
 from database import SessionLocal, engine
 from main import app
-from models import Book, BookRelease, BookType, Chapter, Language, Site, StudyCache
+from models import (
+    Book,
+    BookRelease,
+    BookType,
+    Chapter,
+    Language,
+    ReaderSession,
+    Site,
+    StudyCache,
+)
 from sites import downloads
-from web import study
+from web import auth, study
 from web.auth import SESSION_COOKIE
 
 pytestmark = pytest.mark.db
@@ -46,6 +55,67 @@ def account():
     assert "Max-Age=2592000" in created.headers["set-cookie"]
     assert client.cookies.get(SESSION_COOKIE)
     return client
+
+
+def test_device_sessions_expire_and_revoke_independently(monkeypatch):
+    monkeypatch.setattr(auth, "SESSION_SECRET", "")
+    first = account()
+    user = first.get("/account").context["user"]
+    token = first.cookies[SESSION_COOKIE]
+    with SessionLocal() as session:
+        login = session.get(ReaderSession, auth.token_hash(token))
+        assert login.id_user == user.id_user and login.token_hash != token
+        assert timedelta(days=29) < login.expires_at - datetime.now(UTC) <= timedelta(days=30)
+
+    second = TestClient(app)
+    credentials = {"username": user.username, "password": "test-password"}
+    assert second.post("/login", data=credentials, follow_redirects=False).status_code == 303
+    assert second.cookies[SESSION_COOKIE] != token
+    assert first.post("/logout", follow_redirects=False).status_code == 303
+    first.cookies.set(SESSION_COOKIE, token)
+    assert first.get("/account", follow_redirects=False).status_code == 303
+    assert second.get("/account", follow_redirects=False).status_code == 200
+    with SessionLocal.begin() as session:
+        login = session.get(ReaderSession, auth.token_hash(second.cookies[SESSION_COOKIE]))
+        login.expires_at = datetime.now(UTC) - timedelta(seconds=5)
+    assert second.get("/account", follow_redirects=False).status_code == 303
+
+
+def test_password_change_invalidates_old_sessions_and_signed_cookies(monkeypatch):
+    monkeypatch.setattr(auth, "SESSION_SECRET", token_hex(32))
+    client = account()
+    user = client.get("/account").context["user"]
+    other, legacy = TestClient(app), TestClient(app)
+    other.cookies.set(SESSION_COOKIE, client.cookies[SESSION_COOKIE])
+    payload = f"{user.id_user.hex}.{int(auth.time()) + 600}.{token_hex(8)}"
+    legacy.cookies.set(SESSION_COOKIE, payload + "." + auth.token_hash(f"{payload}.{user.password_hash}"))
+    assert legacy.get("/account", follow_redirects=False).status_code == 200
+    response = client.post("/account/password", data={
+        "current_password": "test-password", "new_password": "changed-password",
+    })
+    assert "Password changed." in response.text
+    for old in (other, legacy):
+        assert old.get("/account", follow_redirects=False).status_code == 303
+    assert client.get("/account", follow_redirects=False).status_code == 200
+    client.post("/account/delete", data={"current_password": "changed-password", "confirm_delete": "true"})
+    with SessionLocal() as session:
+        assert not session.scalar(select(ReaderSession).where(ReaderSession.id_user == user.id_user))
+
+
+def test_reading_settings_sync_only_for_the_current_account(book):
+    client, other = account(), account()
+    url = "/settings/reading"
+    user = client.get("/settings").context["reader"]
+    settings = {"paper": "night", "face": "sans", "size": 24, "leading": 1.6, "width": 800, "tap": False, "stamp": 50}
+    body = dict(settings, account=str(user.id_user))
+    assert TestClient(app).post(url, data=body).status_code == 401
+    assert other.post(url, data=body).status_code == 403
+    assert client.post(url, data=body, headers={"Origin": "https://other.invalid"}).status_code == 403
+    assert client.post(url, data=dict(body, size=1)).status_code == 422
+    assert client.post(url, data=body).status_code == 204
+    assert client.post(url, data=dict(body, paper="sand", stamp=10)).status_code == 204
+    assert client.get(f"/books/{book[0]}/chapters/{book[1]}").context["reader"].reading_preferences == settings
+    assert other.get("/settings").context["reader"].reading_preferences is None
 
 
 @pytest.fixture
@@ -83,10 +153,46 @@ def test_latest_release_tracks_changes_and_deletes(book):
         assert latest() is None
 
 
+def test_release_cursor_breaks_ties_and_preserves_personal_shelf(book):
+    with SessionLocal.begin() as session:
+        site = session.get(Book, book[0]).site
+        ids = []
+        for i in range(15):
+            title = Book(title=f"Release {i}", site=site, cover_url="", url=f"{site.url}book/{i}",
+                         description="", language=Language.SPANISH, chapters_count=1)
+            session.add(Chapter(book=title, name="Latest", number=1, url=f"{site.url}chapter/{i}",
+                                published_on=datetime(2199, 1, 1, tzinfo=UTC)))
+            session.flush()
+            ids.append(title.id_book)
+    client = account()
+    for index, status in enumerate(("reading", "dropped")):
+        assert client.post(f"/library/{ids[index]}", data={"status": status}, follow_redirects=False).status_code == 303
+    home = client.get("/").context
+    assert [row[0].id_book for row in home["books"]] == ids[:12]
+    assert [row[0].id_book for row in home["shelf"]] == ids[:1]
+    more = client.get(home["next_page"], headers={"HX-Request": "true"}).context
+    assert [row[0].id_book for row in more["books"][:3]] == ids[12:]
+    assert more["shelf"] == [] and more["resume"] is None
+    assert client.get("/?before_book=1").status_code == 400
+
+
+def test_chrome_icon_includes_common_sizes():
+    client = TestClient(app)
+    icon = client.get("/favicon.ico")
+    assert icon.headers["content-type"] == "image/x-icon"
+    with Image.open(BytesIO(icon.content)) as image:
+        assert image.ico.sizes() == {(16, 16), (32, 32), (48, 48)}
+    for path in ("/", "/settings"):
+        page = client.get(path).text
+        assert 'href="/favicon.ico"' in page and 'href="/static/reader.svg"' in page
+
+
 def test_chapter_progress_is_per_mode_and_ignores_stale_beacons(book):
     client = account()
     base = f"/books/{book[0]}/chapters/{book[1]}"
     assert client.get(base).status_code == 200
+    old_account = account().get("/account").context["user"].id_user
+    assert client.post(base + "/progress", data={"stopped_at": .9, "account": str(old_account)}).status_code == 403
     response = client.post(base + "/progress", data={"stopped_at": .67, "anchor": 2, "fraction": .5, "stamp": 230})
     assert response.status_code == 204
     assert client.post(base + "/progress", data={"stopped_at": .12, "stamp": 200}).status_code == 204
@@ -106,15 +212,28 @@ def test_chapter_progress_is_per_mode_and_ignores_stale_beacons(book):
 def test_download_status_shows_files_available_on_this_server(book, tmp_path):
     book_id, chapter_id = book
     client = account()
+    status = f"/books/{book_id}/download-status"
+    paused = client.get(status).json()
+    assert paused["stored"] == 2 and not paused["enabled"]
     with SessionLocal.begin() as session:
         session.get(Book, book_id).download_new = True
-    status = f"/books/{book_id}/download-status"
     response = client.get(status, params={"visible": [chapter_id, -1]})
-    assert response.json() == {"stored": 2, "total": 2, "ready": [chapter_id], "enabled": True, "active": False}
+    assert response.json() == {"stored": 2, "total": 2, "ready": [chapter_id], "enabled": True,
+                               "active": False, "jobs": {}}
     (tmp_path / "1.txt").unlink()
     result = client.get(status, params={"visible": [chapter_id]}).json()
     assert result["stored"] == 1 and not result["ready"]
     assert client.get(status, params={"visible": list(range(81))}).status_code == 422
+    try:
+        downloads.start_download(chapter_id)
+        downloads.report_progress(chapter_id, 3, 10)
+        assert not client.get(status, params={"visible": [-1]}).json()["jobs"]
+        job = client.get(status, params={"visible": [chapter_id]}).json()["jobs"][str(chapter_id)]
+        assert job["pages_done"] == 3 and job["pages_total"] == 10
+        downloads.finish_download(chapter_id, failed=True)
+        assert client.get(status, params={"visible": [chapter_id]}).json()["jobs"][str(chapter_id)]["state"] == "failed"
+    finally:
+        downloads._DOWNLOADS.pop(chapter_id, None)
 
 
 def test_chapter_study_auth_context_cache_and_retry(book, monkeypatch):

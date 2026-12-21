@@ -1,9 +1,24 @@
 import enum
 from datetime import date, datetime
 from uuid import UUID, uuid4
-from sqlalchemy import Column, ForeignKey, String, Date, Enum, Table, Index, Uuid, DateTime, JSON, false, func, text, UniqueConstraint, TypeDecorator
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+from sqlalchemy import (
+    Column,
+    Date,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    String,
+    Table,
+    TypeDecorator,
+    UniqueConstraint,
+    Uuid,
+    false,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
 class TruncatedString(TypeDecorator):
@@ -278,6 +293,7 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(50), unique=True)
     password_hash: Mapped[str] = mapped_column(String())
     is_admin: Mapped[bool] = mapped_column(default=False, server_default=false())
+    reading_preferences: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
 
     followed: Mapped[list["Followed"]] = relationship(
         back_populates="user",
@@ -289,6 +305,14 @@ class User(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+
+
+class ReaderSession(Base):
+    __tablename__ = "reader_session"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    id_user: Mapped[UUID] = mapped_column(ForeignKey("user.id_user", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class FollowedStatus(enum.Enum):

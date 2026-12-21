@@ -10,17 +10,27 @@ Reader follows novel and comic releases and caches chapters on the server when o
 - **Easy Read** translates the title and paragraphs in order. **Pīnyīn** or **Pronunciation** adds readings above the original words. Stop, retry or return to Original at any time. Reloading a finished mode restores that view. New chapters open in Original.
 - In comics, enable **Tap to translate** to scan nearby pages. Tap highlighted dialogue for a word or hold for the whole bubble. OCR runs on the Reader server. RapidOCR includes the main model and may fetch extra weights on the first Korean or Russian scan.
 - **Library → Import a book** accepts TXT or EPUB up to 32 MB. Choose the source language and, if needed, the TXT encoding. Reader stores text in spine order for EPUB and detects chapter headings in TXT. Imports are private to the account. Reopening identical bytes resumes the existing book. Removal deletes its text, progress and saved translations.
-- **Aa** adjusts the typeface, size, spacing, width, colors and tap behavior. These preferences stay in your browser. The browser and PostgreSQL remember paragraph or page anchors separately for each reading mode and Easy Read language.
+- **Aa** adjusts the typeface, size, spacing, width, colors and tap behavior. Signed-in readers share these settings across devices. Guest settings stay in the browser.
+- Tap the percentage or page count in the bottom bar to jump within a chapter. Enter a percentage for a novel or a page number for a comic, or drag the slider. The browser remembers the paragraph or page and the offset within it. Signed-in readers also sync that position to PostgreSQL for each mode and Easy Read language. A comic preview keeps your place locally until the completed chapter opens.
+
+## Downloads
+
+Opening a catalog chapter starts a download if the server needs a copy. For a comic you can start reading as pages arrive. On a book page, use the download icon beside a chapter to save it ahead of time. **Retry** restarts a failed chapter.
+
+**Download all** saves the book and enables automatic downloads of future chapters for everyone using this Reader server. **Pause** lets the current chapter finish and keeps the saved files. Use **Resume all** to continue or **Retry missing** after a failed batch. The saved count checks this server’s files, even when automatic downloads are off.
+
+## Translation service
 
 The server sends the selected text, nearby context, book and chapter names, and any relevant question or previous answer to the configured OpenAI-compatible model. Easy Read also supplies the previous translated passage. All linguistic answers use this model. There is no dictionary or second translation provider. Successful results are cached per account, model, prompt, target and context. If the server is busy, cached answers still work and the original text remains available.
 
 ## Local setup and verification
 
-Use Python 3.14, uv, Node.js with npm, and a development PostgreSQL database owned by the `reader` role. Set these values in an untracked `.env` at the repository root. Replace the sample host and secrets. Exported environment variables take precedence.
+Use Python 3.14, uv, Node.js with npm, and a development PostgreSQL database. Set these values in an untracked `.env` at the repository root. Replace the sample host, database credentials and secrets. Set a numeric `DATABASE_PORT` even for offline tests. Exported environment variables take precedence.
 
 ```dotenv
 DATABASE_IP=127.0.0.1
 DATABASE_PORT=5432
+DATABASE_USERNAME=reader
 DATABASE_NAME=reader_dev
 DATABASE_PASSWORD=replace-with-development-password
 READER_FILES_PATH=tmp/reader/files
@@ -30,7 +40,9 @@ READER_LLM_MODEL=qwen4
 READER_SESSION_SECRET=replace-with-a-persistent-random-secret
 ```
 
-Generate the session secret once with `python3 -c 'import secrets; print(secrets.token_hex(48))'` and reuse it across restarts and workers. A sign-in lasts 30 days. Changing the password or secret invalidates previous cookies. With no secret, a random process key expires on restart. The legacy `POSTGRES_PASSWORD` variable is accepted. The default file root is `/srv/storage/reader/files` and covers default to its sibling `covers` directory. `VPN_SUBSCRIPTION_URL` is optional for source downloads. Model calls use the configured address directly.
+Each browser signs in for 30 days. PostgreSQL stores a hash of the device token and its expiry. Signing out ends the current session. Changing your password ends other sessions. Generate `READER_SESSION_SECRET` once with `python3 -c 'import secrets; print(secrets.token_hex(48))'` and keep it consistent across workers. Restarting Reader keeps sessions valid even if the secret is unset. Changing the secret invalidates existing cookies.
+
+Set `READER_FILES_PATH` explicitly. The default `~/data` in `config.py` is a literal path, so use an absolute path for a directory in your home folder. Covers default to a sibling `covers` directory. `VPN_SUBSCRIPTION_URL` is optional for source downloads. Model calls use the configured address directly.
 
 Keep the endpoint and model name in `.env`. Edit the timeout, concurrency, retry, temperature, thinking, token and passage limits directly in `config.py`. Restart FastAPI after changing either file.
 
@@ -48,9 +60,11 @@ npm test
 uv run fastapi dev main.py --host 127.0.0.1 --port 8000
 ```
 
-Open [Reader](http://127.0.0.1:8000), register a development account and import a short TXT. Try a word, a sentence, a follow-up question and Easy Read. Scroll, reload and verify the same paragraph returns. In a cached comic, enable translation and try a highlighted bubble. Rebuild `static/css/style.css` with `npm run css` after template, script or style changes, or leave `npm run css:watch` running.
+Open [Reader](http://127.0.0.1:8000), register a development account and import a short TXT. Try a word, a sentence, a follow-up question and Easy Read. Scroll, reload and verify the same paragraph returns. Jump to a comic page, reload and try a highlighted bubble. Change the type size, restart FastAPI and check the same account and settings are still active. Rebuild `static/css/style.css` with `npm run css` after template, script or style changes, or leave `npm run css:watch` running.
 
-Revision `9b16c27e38f0` records each book’s latest release in `book_release`. PostgreSQL statement triggers refresh affected titles as chapters change, including bulk updates and deletes. The home page reads 12 releases at a time from this table. Progress, private books and study results live in PostgreSQL. Downloaded catalog chapters, covers and OCR model weights stay on disk. A downgrade removes the new tables and saved state. Only test rollback on a disposable database.
+Revision `9b16c27e38f0` records each book’s latest release in `book_release`. PostgreSQL statement triggers refresh affected titles as chapters change, including bulk updates and deletes. The home page reads 12 releases at a time. Revision `5ea8d0b32bf1` adds device sessions and account reading preferences. Both revisions are required. On a disposable database only, run `uv run alembic downgrade 9b16c27e38f0`, then repeat `upgrade head` and `check` to test the latest migration. Downgrading deletes the saved sessions and preferences.
+
+PostgreSQL also holds the catalog, library, progress, private books and study results. Downloaded catalog chapters, covers and OCR model weights stay on disk. Source code and model tuning remain in Python. The browser keeps a local copy of reading progress, guest preferences and per-book translation language overrides.
 
 ## Services
 
@@ -101,14 +115,15 @@ Use `-m live` only with a disposable copy of the database and chapter files. The
 
 ## To do list
 
-Historical notes and requests. See the sections above for current behavior.
-
-- [x] Chapter load marker / page-by-page opening — chapters download in the background: the page opens at once with a live progress panel (elapsed time, pages landed so far), comic pages stream in as they arrive, and a "Downloaded in Ns" marker follows the first load.
-- [x] Covers for novels — the thumbnail server blackholes this host's IP, and the VPN pool silently dropped 8 of 9 subscription entries (XHTTP transport), leaving one flaky route. The pool now parses XHTTP, so covers fetch and cache again.
-- [x] Chapter navigation — sticky top/bottom bars hide while scrolling down; a slight tap on the chapter toggles them; both bars carry a book-page link beside prev/Chapters/next.
-- [x] "Start reading" / "continue reading" — the book page offers both; continue resumes the last read chapter and restores the reading position.
-- [x] Download progress under chapters — the per-chapter download button starts a background job; a progress line under the chapter updates until it is cached.
-- Slow load of main screen
-- If I reload the site it should land on the same place in chapter what I read. Not in the start of it so I needed to scroll
-- Move anything that will be better to live in db to db, and leave everithing what is not sutable in db in python hard code, or PC's files
-- Don't ask to log in account every day. It is annoing. Do it onse a month or in new device
+- [x] Open chapters while they download, show elapsed time and stream available comic pages.
+- [x] Fetch and cache novel covers. Keep the title visible while the image loads.
+- [x] Show chapter navigation on tap or upward scroll. Link to the book, chapter list and adjacent chapters.
+- [x] Offer **Start reading** and **Continue reading** on the book page. Show the last chapter and progress.
+- [x] Show individual chapter download progress, saved files and retry controls.
+- [x] Speed up the main screen with a PostgreSQL release cache, bounded pages and deferred covers.
+- [x] Avoid scanning the entire reading history for every signed-in release page.
+- [x] Restore the same paragraph or comic page on reload, including while pages are arriving.
+- [x] Keep shared account and reading data in PostgreSQL, large downloads on disk and model tuning in Python.
+- [x] Keep each browser signed in for 30 days across server restarts. Require a separate sign-in on a new device.
+- [x] Provide a scalable site icon and a multi-size Chrome favicon.
+- [x] Improve download controls with book totals, pause, resume and retry. Add a percentage or page jump to the reader.

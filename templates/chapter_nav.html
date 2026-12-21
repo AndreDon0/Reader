@@ -19,7 +19,9 @@
         {% else %}
             <button disabled aria-label="Next chapter">{{ icon("next", 20) }}</button>
         {% endif %}
-        <span id="location" aria-label="Reading progress">0%</span>
+        <button id="location" aria-label="Jump within chapter" title="Jump within chapter" aria-haspopup="dialog" disabled>
+            <span>…</span>{{ icon("chevron", 12) }}
+        </button>
     </div>
 </nav>
 {%- endmacro %}

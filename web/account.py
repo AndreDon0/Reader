@@ -1,15 +1,21 @@
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import RedirectResponse
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 from database import SessionLocal
-from models import Chapter, Language, ReadChapter, user_primary_language, user_secondary_language
+from models import (
+    Chapter,
+    Language,
+    ReadChapter,
+    ReaderSession,
+    user_primary_language,
+    user_secondary_language,
+)
 from utils.password import hash_password, verify_password
 from web.auth import profile, same_origin, sign_in_required, signed_in, signed_out
 from web.views import render
-
 
 router = APIRouter()
 
@@ -49,7 +55,8 @@ def account(request: Request, updated: str = ""):
 @router.post("/account/{action}")
 def update_account(
     request: Request, action: Literal["languages", "password", "delete"],
-    primary: Language | None = Form(None), secondary: list[Language] | None = Form(None),
+    primary: Annotated[Language | None, Form()] = None,
+    secondary: Annotated[list[Language] | None, Form()] = None,
     current_password: str = Form(""), new_password: str = Form(""),
     confirm_delete: bool = Form(False),
 ):
@@ -82,12 +89,12 @@ def update_account(
                 error = "Choose a different password with 8–256 characters."
             elif password_hash := hash_password(new_password):
                 user.password_hash = password_hash
+                session.execute(delete(ReaderSession).where(ReaderSession.id_user == user.id_user))
+                return signed_in(request, session, user, "/account?updated=password")
             else:
                 error = "The password could not be changed. Try again."
             if error:
                 return account_page(request, session, user, status_code=400, error=error, failed_action=action)
-    if action == "password":
-        return signed_in(request, user, "/account?updated=password")
     if action == "delete":
         return signed_out(request, "/login?deleted=true")
     return RedirectResponse("/account?updated=languages", status_code=303)

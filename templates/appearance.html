@@ -1,4 +1,5 @@
-<form id="preferences">
+<form id="preferences" {% if reader %}data-account="{{ reader.id_user }}"
+      data-preferences='{{ reader.reading_preferences|tojson }}'{% endif %}>
     <fieldset class="paper-options">
         <legend>Page color</legend>
         {% for value, label in (("paper", "Paper"), ("sand", "Sepia"), ("night", "Night")) %}
@@ -15,5 +16,8 @@
     </label>
     {% endfor %}
     <label>Tap words for translation<input type="checkbox" name="tap"></label>
-    <button class="action" type="reset">Reset to defaults</button>
+    <div class="preference-actions">
+        <button class="action" type="reset">Reset to defaults</button>
+        <span class="subtle" role="status">{{ 'Synced with your account' if reader else 'Saved on this device' }}</span>
+    </div>
 </form>

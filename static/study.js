@@ -429,7 +429,8 @@ export function initStudy({config, article, blocks, pages, keepPlace, switchMode
         message("");
         mode = next;
         const code = mode === "easy" ? "easy-" + target.value : mode;
-        history.replaceState(null, "");
+        // An interrupted translation returns to this passage in the original on reload.
+        history.replaceState(mode === "original" ? null : {account: config.account, pendingMode: code}, "");
         for (const button of modes) button.setAttribute("aria-pressed", String(mode === button.dataset.mode));
         switchMode(code, () => {
             article.dataset.mode = mode;

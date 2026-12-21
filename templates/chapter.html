@@ -16,6 +16,8 @@
     </div>
     {% elif pages %}
     <button id="overlay" class="action" aria-pressed="false">{{ icon("translate", 17) }} Tap to translate</button>
+    {% elif config.downloading %}
+    <span class="live-status" data-live-status>Preparing chapter…</span>
     {% else %}<span></span>{% endif %}
     <div class="reading-actions">
         {% if parts or pages %}
@@ -33,7 +35,7 @@
 </header>
 <div id="reading-progress" aria-hidden="true"></div>
 <main id="reading-area">
-    <article id="chapter-content" class="{{ 'comic' if pages else 'novel' }}" lang="{{ config.language }}">
+    <article id="chapter-content" class="{{ 'comic' if pages or config.downloading else 'novel' }}" lang="{{ config.language }}">
         <header class="chapter-heading">
             <p class="eyebrow" lang="en">Chapter {{ chapter.number }} <span>·</span> {{ book.language.name.title() }}</p>
             <h1 {% if parts %}data-block="0"{% endif %}>{{ heading }}</h1>
@@ -52,7 +54,7 @@
         </header>
         {% if config.downloading %}
         <div class="download-card" data-chapter-download lang="en">
-            <p data-download-heading>Downloading chapter…</p>
+            <p data-download-heading role="status">Downloading chapter…</p>
             <progress aria-label="Chapter download"></progress>
             <p data-download-label>Starting…</p>
             <a hidden data-download-failed class="action" href="{{ request.url.path }}">Try again</a>
@@ -82,6 +84,28 @@
     {% endif %}
 </main>
 {{ chapter_nav(book, chapter, previous, following, config.base, personal) }}
+{% if parts or pages %}
+<dialog class="reader-dialog" id="seek" aria-labelledby="seek-heading">
+    <div class="dialog-heading">
+        <h2 id="seek-heading">{{ 'Go to page' if pages else 'Jump within chapter' }}</h2>
+        <button data-close aria-label="Close position controls">{{ icon("close", 19) }}</button>
+    </div>
+    {% set low, high = (1, pages|length) if pages else (0, 100) %}
+    <form id="seek-form">
+        <label>{{ 'Page' if pages else 'Chapter progress' }}
+            <input id="seek-number" type="number" inputmode="numeric" min="{{ low }}" max="{{ high }}" required>
+            {{ 'of ' ~ high if pages else '%' }}
+        </label>
+        <input id="seek-range" type="range" min="{{ low }}" max="{{ high }}"
+               aria-label="{{ 'Choose page' if pages else 'Choose percentage' }}">
+        <div class="seek-actions">
+            <button type="button" class="action" value="{{ low }}">Start</button>
+            <button type="button" class="action" value="{{ high }}">End</button>
+            <button class="action primary" type="submit">Go {{ icon("next", 16) }}</button>
+        </div>
+    </form>
+</dialog>
+{% endif %}
 <dialog class="reader-dialog" id="contents" aria-labelledby="contents-heading">
     <div class="dialog-heading">
         <h2 id="contents-heading">Chapters</h2>

@@ -4,6 +4,7 @@ import time
 from collections.abc import Callable
 from fcntl import LOCK_EX, LOCK_NB, LOCK_SH, flock
 from functools import partial
+from os import scandir
 from pathlib import Path
 from stat import S_ISREG
 from urllib.parse import urlsplit
@@ -89,9 +90,12 @@ def download_status(chapter_id: int) -> dict | None:
         return _snapshot(job) if job is not None else None
 
 
-def download_statuses() -> dict[int, dict]:
+def download_statuses(chapter_ids) -> dict[int, dict]:
     with _DOWNLOADS_LOCK:
-        return {chapter_id: _snapshot(job) for chapter_id, job in _DOWNLOADS.items()}
+        cutoff = time.monotonic() - _DOWNLOAD_MEMORY_SECONDS
+        return {chapter_id: _snapshot(job) for chapter_id in chapter_ids
+                if (job := _DOWNLOADS.get(chapter_id)) and job["state"] != "ready"
+                and (job["finished"] is None or job["finished"] > cutoff)}
 
 
 def staging_dir(chapter, site_id) -> Path:
@@ -159,6 +163,37 @@ def cached_file(chapter, site_id):
     return None
 
 
+def cached_chapter_ids(chapters, site_id, book_id):
+    """Scan the current server's book directory once, including extensionless files."""
+    root = FILES_PATH.resolve()
+    prefix = f"{site_id}/{book_id}/"
+    directory = (root / prefix).resolve()
+    files, links = set(), set()
+    if directory.is_relative_to(root):
+        try:
+            with scandir(directory) as entries:
+                for entry in entries:
+                    if entry.is_symlink():
+                        links.add(prefix + entry.name)
+                    elif entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_size:
+                        files.add(prefix + entry.name)
+        except FileNotFoundError:
+            pass
+
+    ready = set()
+    for chapter in chapters:
+        base = prefix + str(chapter.id_chapter)
+        saved = chapter.file_path
+        # Legacy/custom paths still need the single-file containment checks.
+        if base in links or saved in links or (saved and saved not in (base, base + ".txt", base + ".cbz")):
+            found = cached_file(chapter, site_id) is not None
+        else:
+            found = base in files or saved in files
+        if found:
+            ready.add(chapter.id_chapter)
+    return ready
+
+
 def cache_chapter(session, chapter, site, on_progress: Callable[[int, int], None] | None = None):
     if path := cached_file(chapter, site.id_site):
         return path
@@ -205,10 +240,12 @@ def cache_book(book_id):
             if not book or not book.download_new or not can_download(book.site):
                 return
             site = book.site
-            chapters = session.scalars(
-                select(Chapter).where(Chapter.id_book == book_id).order_by(Chapter.number)
+            chapters = session.execute(
+                select(Chapter.id_book, Chapter.id_chapter, Chapter.file_path)
+                .where(Chapter.id_book == book_id).order_by(Chapter.number)
             ).all()
-        missing = [chapter.id_chapter for chapter in chapters if not cached_file(chapter, site.id_site)]
+        ready = cached_chapter_ids(chapters, site.id_site, book_id)
+        missing = [chapter.id_chapter for chapter in chapters if chapter.id_chapter not in ready]
         if not missing:
             return
         lock_path = FILES_PATH / str(site.id_site) / str(book_id) / ".backfill.lock"

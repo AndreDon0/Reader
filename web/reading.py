@@ -5,6 +5,7 @@ from math import isfinite
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Annotated, Literal
+from uuid import UUID
 from zipfile import BadZipFile, ZipFile
 
 from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Query, Request
@@ -21,6 +22,7 @@ from models import Book, Chapter, Followed, Language, ReadChapter, user_primary_
 from sites.downloads import (
     backfill_active,
     cache_book,
+    cached_chapter_ids,
     cached_file,
     can_download,
     download_chapter_job,
@@ -37,6 +39,38 @@ from web.views import render
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+@router.get("/settings")
+def settings(request: Request):
+    with SessionLocal() as session:
+        return render(request, "settings", reader=profile(request, session))
+
+
+class ReadingPreferences(BaseModel):
+    account: UUID
+    paper: Literal["paper", "sand", "night"]
+    face: Literal["serif", "sans"]
+    size: int = Field(ge=15, le=36)
+    leading: float = Field(ge=1.4, le=2.4)
+    width: int = Field(ge=500, le=1100, multiple_of=20)
+    tap: bool
+    stamp: int = Field(ge=0, le=9_007_199_254_740_991)
+
+
+@router.post("/settings/reading", status_code=204)
+def save_preferences(request: Request, preferences: Annotated[ReadingPreferences, Form()]):
+    if not same_origin(request):
+        raise HTTPException(403)
+    with SessionLocal.begin() as session:
+        user = profile(request, session, lock=True)
+        if not user:
+            raise HTTPException(401)
+        if user.id_user != preferences.account:
+            raise HTTPException(403)
+        if (user.reading_preferences or {}).get("stamp", 0) <= preferences.stamp:
+            user.reading_preferences = preferences.model_dump(exclude={"account"})
+    return Response(status_code=204)
 
 
 def get_book(session, book_id, *, lock=False):
@@ -75,30 +109,20 @@ def archive_pages(archive):
     )
 
 
-def download_counts(session, book):
-    match = Chapter.id_book == book.id_book
-    total = session.scalar(select(func.count()).select_from(Chapter).where(match))
-    if not book.download_new:
-        return total, 0
-    # A development server can use the same catalog as a different chapter cache.
-    # A saved path in PostgreSQL alone does not mean this server has the file.
-    paths = session.execute(select(Chapter.id_book, Chapter.id_chapter, Chapter.file_path)
-                            .where(match, Chapter.file_path.is_not(None)))
-    return total, sum(cached_file(row, book.id_site) is not None for row in paths)
+def book_downloads(session, book, visible):
+    rows = session.execute(select(Chapter.id_book, Chapter.id_chapter, Chapter.file_path)
+                           .where(Chapter.id_book == book.id_book)).all()
+    ready = cached_chapter_ids(rows, book.id_site, book.id_book)
+    visible = set(visible).intersection(row.id_chapter for row in rows)
+    return {"enabled": book.download_new, "active": backfill_active(book.id_site, book.id_book),
+            "stored": len(ready), "total": len(rows), "ready": sorted(visible & ready),
+            "jobs": download_statuses(visible - ready)}
 
 
 @router.get("/books/{book_id}/download-status")
 def book_download_status(book_id: int, visible: Annotated[list[int] | None, Query(max_length=80)] = None):
     with SessionLocal() as session:
-        book = get_book(session, book_id)
-        total, stored = download_counts(session, book)
-        ready = []
-        if visible:
-            rows = session.execute(select(Chapter.id_book, Chapter.id_chapter, Chapter.file_path)
-                                   .where(Chapter.id_book == book_id, Chapter.id_chapter.in_(visible)))
-            ready = [row.id_chapter for row in rows if cached_file(row, book.id_site)]
-    return {"enabled": book.download_new, "active": backfill_active(book.id_site, book_id),
-            "stored": stored, "total": total, "ready": ready}
+        return book_downloads(session, get_book(session, book_id), visible or ())
 
 
 @router.get("/books/{book_id}")
@@ -111,7 +135,6 @@ def book_page(request: Request, book_id: int, order: Literal["asc", "desc"] = "a
         site = book.site
         query = select(Chapter).where(Chapter.id_book == book_id)
         start_chapter = session.scalar(query.order_by(Chapter.number).limit(1))
-        total, stored = download_counts(session, book)
         if q:
             match = Chapter.name.icontains(q, autoescape=True)
             if q.isdecimal() and len(q) <= 9:
@@ -121,26 +144,31 @@ def book_page(request: Request, book_id: int, order: Literal["asc", "desc"] = "a
         chapters = session.scalars(query.order_by(number).offset((page - 1) * page_size).limit(page_size + 1)).all()
         has_next = len(chapters) > page_size
         chapters = chapters[:page_size]
-        downloaded = {chapter.id_chapter for chapter in chapters if cached_file(chapter, site.id_site)}
         user = profile(request, session)
         saved = session.get(Followed, (user.id_user, book_id)) if user else None
         library_status = saved.status if saved else None
-        continue_chapter = None
+        continue_chapter, continue_progress = None, 0
         if user and start_chapter:
-            continue_chapter = session.scalar(
-                select(Chapter)
+            continue_chapter, continue_progress = session.execute(
+                select(Chapter, ReadChapter.stopped_at)
                 .join(ReadChapter, ReadChapter.id_chapter == Chapter.id_chapter)
                 .where(Chapter.id_book == book_id, ReadChapter.id_user == user.id_user)
                 .order_by(ReadChapter.read_at.desc())
                 .limit(1)
-            )
-        chapter_ids = {chapter.id_chapter for chapter in chapters}
-        jobs = {known: status for known, status in download_statuses().items() if known in chapter_ids}
+            ).first() or (None, 0)
+        downloads = None
+        if user and (can_download(site) or book.download_new):
+            downloads = book_downloads(session, book, [chapter.id_chapter for chapter in chapters])
+            total, downloaded = downloads["total"], downloads["ready"]
+        else:
+            total = session.scalar(select(func.count()).select_from(Chapter).where(Chapter.id_book == book_id))
+            downloaded = {chapter.id_chapter for chapter in chapters if cached_file(chapter, site.id_site)}
     return render(request, "book", book=book, site=site, chapters=chapters, order=order,
                   downloaded=downloaded, can_download=can_download(site), signed_in=user is not None,
                   library_status=library_status, start_chapter=start_chapter,
-                  continue_chapter=continue_chapter, jobs=jobs, page=page, has_next=has_next,
-                  query=q, total=total, stored=stored)
+                  continue_chapter=continue_chapter, continue_progress=continue_progress,
+                  downloads=downloads, page=page, has_next=has_next,
+                  query=q, total=total)
 
 
 @router.post("/books/{book_id}/download")
@@ -244,7 +272,7 @@ def reader_view(request, session, user, book, chapter, previous, following, *,
     }
     return render(request, "chapter", book=book, chapter=chapter, previous=previous, following=following,
                   pages=pages, parts=blocks(heading, content) if content else [], heading=heading,
-                  personal=personal, config=config, languages=Language, load_seconds=load_seconds)
+                  personal=personal, config=config, languages=Language, load_seconds=load_seconds, reader=user)
 
 
 @router.get("/books/{book_id}/chapters/{chapter_id}")
@@ -265,6 +293,10 @@ def chapter_page(request: Request, background: BackgroundTasks, book_id: int, ch
             background.add_task(download_chapter_job, chapter_id)
         content, pages, stopped_at, positions = "", [], 0, None
         user = profile(request, session)
+        if downloading and user:
+            previous_read = session.get(ReadChapter, (user.id_user, chapter_id))
+            if previous_read:
+                stopped_at, positions = previous_read.stopped_at, previous_read.positions
         if path:
             try:
                 if path.suffix.lower() == ".cbz":
@@ -286,6 +318,7 @@ def chapter_page(request: Request, background: BackgroundTasks, book_id: int, ch
 
 
 class Progress(BaseModel):
+    account: UUID | None = None
     stopped_at: float = Field(ge=0, le=1)
     mode: str = Field(default="original", pattern=r"^(original|ruby|easy-(en|zh|ja|ko|fr|de|es|ru))$")
     anchor: int | None = Field(default=None, ge=0, le=10_000_000)
@@ -294,7 +327,7 @@ class Progress(BaseModel):
 
     def save(self, session, model, *filters):
         positions = model.positions
-        saved = self.model_dump(exclude={"mode"})
+        saved = self.model_dump(exclude={"mode", "account"})
         # Merge a single mode atomically, ignoring older beacons arriving late.
         statement = update(model).where(
             *filters, func.coalesce(cast(positions[self.mode]["stamp"].astext, BigInteger), 0) <= self.stamp
@@ -324,6 +357,8 @@ def chapter_progress(request: Request, book_id: int, chapter_id: int, progress: 
         user = profile(request, session)
         if not user:
             raise HTTPException(401)
+        if progress.account and progress.account != user.id_user:
+            raise HTTPException(403, "The active account changed")
         matching_chapter = select(Chapter.id_chapter).where(
             Chapter.id_book == book_id, Chapter.id_chapter == chapter_id
         ).exists()

@@ -18,7 +18,7 @@
                         {{ icon("book", 22) }}
                     </div>
                     {% if book.cover_url or book.cover_path %}
-                        <img data-cover="/covers/{{ book.id_book }}" alt="" fetchpriority="low" decoding="async"
+                        <img data-cover="/covers/{{ book.id_book }}" alt="" loading="lazy" fetchpriority="low" decoding="async"
                              class="absolute inset-0 h-full w-full object-cover opacity-0">
                     {% endif %}
                 </a>

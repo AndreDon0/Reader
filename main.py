@@ -1,4 +1,5 @@
 from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from web import account, auth, library, personal, reading, study
@@ -14,9 +15,10 @@ app.include_router(personal.router)
 app.include_router(study.router)
 
 
-@app.get("/settings")
-def settings(request: Request):
-    return render(request, "settings")
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return FileResponse(ROOT / "static/favicon.ico", media_type="image/x-icon",
+                        headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/{page:path}")

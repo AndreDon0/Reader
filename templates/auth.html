@@ -4,6 +4,7 @@
 {% set field = 'mt-1 block w-full rounded-lg border border-[#d9e6e0] bg-white px-3 py-2.5 text-sm focus-visible:outline-2 focus-visible:outline-teal-700' %}
 <section aria-labelledby="auth-title" class="mx-auto max-w-md rounded-2xl border border-[#d9e6e0] bg-white p-6 sm:mt-5 sm:p-8">
     <h1 id="auth-title" class="font-[family-name:var(--font-reader-display)] text-[42px] leading-tight">{{ 'Create an account' if registering else 'Sign in' }}</h1>
+    <p class="subtle mt-2">You’ll stay signed in on this browser for 30 days.</p>
     {% if notice %}
         <p role="status" class="mt-4 rounded-lg border border-teal-100 bg-teal-50 px-3 py-2.5 text-sm text-teal-900">{{ notice }}</p>
     {% endif %}

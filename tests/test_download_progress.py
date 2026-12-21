@@ -81,3 +81,20 @@ def test_staged_page_skips_incomplete_files(tmp_path, monkeypatch):
     assert landed is not None
     assert landed.name == "00001.jpg"
     assert downloads.staged_page(chapter, 3, 2) is None
+
+
+def test_book_inventory_matches_cached_files(tmp_path, monkeypatch):
+    root = tmp_path / "cache"
+    monkeypatch.setattr(downloads, "FILES_PATH", root)
+    directory = root / "3/7"
+    directory.mkdir(parents=True)
+    for filename in ("1.txt", "2.cbz", "3", "extra.txt", "7.txt.part"):
+        (directory / filename).write_bytes(b"saved")
+    (directory / "5.txt").touch()
+    (tmp_path / "outside.txt").write_bytes(b"outside")
+    (directory / "6.txt").symlink_to(tmp_path / "outside.txt")
+    names = ["1.txt", "2.cbz", None, "extra.txt", "5.txt", "6.txt", "7.txt", "8.txt"]
+    chapters = [SimpleNamespace(id_book=7, id_chapter=i, file_path=f"3/7/{name}" if name else None)
+                for i, name in enumerate(names, 1)]
+    ready = downloads.cached_chapter_ids(chapters, 3, 7)
+    assert ready == {row.id_chapter for row in chapters if downloads.cached_file(row, 3)} == {1, 2, 3, 4}

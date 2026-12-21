@@ -30,24 +30,27 @@ router = APIRouter()
 RELEASE_PAGE_SIZE = 12
 
 
-def book_cards(user_id=None):
+def book_cards(user_id=None, *, history=False):
     fields = load_only(Book.title, Book.language, Book.type, Book.chapters_count, Book.cover_url, Book.cover_path)
     if user_id is None:
         return select(Book, literal(None), literal(None)).options(fields), None
-    last_read = (
-        select(Chapter.id_book, func.max(ReadChapter.read_at).label("at"))
+    reads = (
+        select(func.max(ReadChapter.read_at).label("at")).select_from(Chapter)
         .join(ReadChapter, ReadChapter.id_chapter == Chapter.id_chapter)
         .where(ReadChapter.id_user == user_id)
-        .group_by(Chapter.id_book)
-        .subquery()
     )
-    cards = (
-        select(Book, Followed.status, last_read.c.at)
-        .options(fields)
-        .outerjoin(Followed, and_(Followed.id_book == Book.id_book, Followed.id_user == user_id))
-        .outerjoin(last_read, last_read.c.id_book == Book.id_book)
+    cards = select(Book, Followed.status).options(fields).outerjoin(
+        Followed, and_(Followed.id_book == Book.id_book, Followed.id_user == user_id)
     )
-    return cards, last_read.c.at
+    if history:
+        # Only History needs to rank the entire set of books the user has read.
+        activity = reads.add_columns(Chapter.id_book).group_by(Chapter.id_book).subquery()
+        cards = cards.join(activity, activity.c.id_book == Book.id_book)
+        read_at = activity.c.at
+    else:
+        # PostgreSQL can defer the lookup until after the page limit.
+        read_at = reads.where(Chapter.id_book == Book.id_book).correlate(Book).scalar_subquery()
+    return cards.add_columns(read_at), read_at
 
 
 def continue_reading(session, user_id):
@@ -82,7 +85,7 @@ def index(request: Request, before: AwareDatetime | None = None,
         shelf = session.execute(
             cards.join(BookRelease, BookRelease.id_book == Book.id_book)
             .where(Followed.status != FollowedStatus.DROPPED)
-            .where(read_at.is_(None) | (BookRelease.released_at > read_at))
+            .where(func.coalesce(BookRelease.released_at > read_at, True))
             .order_by(BookRelease.released_at.desc(), Book.id_book)
             .limit(6)
         ).all() if user and not partial else []
@@ -208,7 +211,7 @@ def history(request: Request, year: int | None = Query(None, ge=1970, le=9998)):
         user = profile(request, session)
         if not user:
             return sign_in_required(request)
-        cards, read_at = book_cards(user.id_user)
+        cards, read_at = book_cards(user.id_user, history=True)
         counts = dict(session.execute(
             select(day, func.count()).where(
                 ReadChapter.id_user == user.id_user,
@@ -217,9 +220,7 @@ def history(request: Request, year: int | None = Query(None, ge=1970, le=9998)):
             ).group_by(day)
         ).all())
         books = session.execute(
-            cards.where(read_at.is_not(None))
-            .order_by(read_at.desc(), Book.id_book)
-            .limit(24)
+            cards.order_by(read_at.desc(), Book.id_book).limit(24)
         ).all()
     first = start - timedelta(days=start.weekday())
     weeks = [
