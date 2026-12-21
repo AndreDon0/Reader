@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
-from config import LLM_BASE_URL
+import config
 from database import SessionLocal
 from models import StudyCache
 from sites.downloads import cached_file
@@ -104,12 +104,12 @@ def study(req, user, book, chapter, parts, *, personal=None):
     # A translated sentence is reusable from any tap inside it. Word answers
     # also return the position of the term in the original paragraph.
     anchor = req.start if req.mode == "word" else None
-    material = ["study-v1", LLM_BASE_URL, str(user.id_user), str(book.id_book), anchor, payload]
+    material = ["study-v1", config.LLM_BASE_URL, str(user.id_user), str(book.id_book), anchor, payload]
     key = sha256(json.dumps(material, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     try:
         return cached(key, lambda: translate(payload, req, data, book.language), user.id_user, personal)
     except Unavailable as error:
-        raise HTTPException(503, str(error), headers={"Retry-After": "15"}) from error
+        raise HTTPException(503, str(error), headers={"Retry-After": str(config.LLM_RETRY_AFTER)}) from error
     except InvalidAnswer as error:
         raise HTTPException(502, str(error)) from error
 

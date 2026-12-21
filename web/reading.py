@@ -15,7 +15,7 @@ from sqlalchemy import BigInteger, case, cast, func, select, update
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH, insert
 from sqlalchemy.orm import joinedload
 
-from config import COVERS_PATH
+from config import COVERS_PATH, STUDY_LIMITS
 from database import SessionLocal
 from models import Book, Chapter, Followed, Language, ReadChapter, user_primary_language
 from sites.downloads import (
@@ -240,7 +240,7 @@ def reader_view(request, session, user, book, chapter, previous, following, *,
         "language": book.language.value, "target": (target or Language.ENGLISH).value,
         "account": str(user.id_user) if user else "",
         "position": max(0, min(stopped_at, 1)) if isfinite(stopped_at) else 0,
-        "positions": positions or {}, "base": base, "downloading": downloading,
+        "positions": positions or {}, "base": base, "downloading": downloading, "limits": STUDY_LIMITS,
     }
     return render(request, "chapter", book=book, chapter=chapter, previous=previous, following=following,
                   pages=pages, parts=blocks(heading, content) if content else [], heading=heading,

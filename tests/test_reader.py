@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw, ImageFont
 from sqlalchemy import select
 
+import config
 from database import SessionLocal, engine
 from main import app
 from models import Book, BookRelease, BookType, Chapter, Language, Site, StudyCache
@@ -144,7 +145,7 @@ def test_chapter_study_auth_context_cache_and_retry(book, monkeypatch):
     assert client.post(url, json={**req, "start": 4}).json()["translation"] == "Tomorrow"
     assert client.post(url, json={**req, "target": "ru"}).status_code == 200
     assert account().post(url, json=req).status_code == 200
-    monkeypatch.setattr(study, "LLM_BASE_URL", "http://changed.invalid/v1")
+    monkeypatch.setattr(config, "LLM_BASE_URL", "http://changed.invalid/v1")
     assert client.post(url, json=req).status_code == 200
     assert calls == ["en", "en", "ru", "en", "en"]
 

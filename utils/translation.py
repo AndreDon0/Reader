@@ -4,20 +4,23 @@ import json
 import re
 from threading import BoundedSemaphore
 from typing import Literal
+from unicodedata import category
 
 import requests
 from pydantic import BaseModel, ConfigDict, Field
 
-from config import LLM_BASE_URL, LLM_MODEL
+import config
+from config import STUDY_LIMITS
 from models import Language
 
 # A long Easy Read request must leave room for a tap in another tab.
-_slots = BoundedSemaphore(2)
+_slots = BoundedSemaphore(config.LLM_CONCURRENCY)
 _END = re.compile(r"""[。！？!?…]+[”’」』"')）]*|[.]+[”’"')]*(?=\s|$)""")
 _READING = {
-    Language.CHINESE: "tone-marked Mandarin pinyin (diacritics, never tone numbers)",
+    Language.CHINESE: "Mandarin pinyin with tone marks, joining syllables within words (no tone numbers)",
     Language.JAPANESE: "Hepburn romaji",
     Language.KOREAN: "Revised Romanization",
+    Language.RUSSIAN: "standard Russian IPA including stress and palatalization, not transliteration",
 }
 
 
@@ -41,10 +44,10 @@ class StudyRequest(BaseModel):
     start: int = Field(default=0, ge=0)
     end: int | None = Field(default=None, ge=1)
     exact: bool = False
-    count: int = Field(default=1, ge=1, le=10)
+    count: int = Field(default=1, ge=1, le=STUDY_LIMITS["batch_blocks"])
     question: str = Field(default="", max_length=400)
     previous_answer: str = Field(default="", max_length=1000)
-    previous_translation: str = Field(default="", max_length=350)
+    previous_translation: str = Field(default="", max_length=STUDY_LIMITS["context"])
 
 
 def blocks(title: str, content: str) -> list[str]:
@@ -84,7 +87,7 @@ def passage(req: StudyRequest, parts: list[str], title: str, chapter: str) -> di
     line = parts[i]
     count = req.count if req.mode == "easy" else 1
     selected = parts[i:i + count]
-    if len(selected) != count or sum(map(len, selected)) > 1100:
+    if len(selected) != count or sum(map(len, selected)) > STUDY_LIMITS["batch_chars"]:
         raise ValueError("Select a shorter passage.")
 
     left, right = 0, len(line)
@@ -100,7 +103,7 @@ def passage(req: StudyRequest, parts: list[str], title: str, chapter: str) -> di
         selected = [line[left:right]]
         if req.mode != "sentence":
             focus = {"selection": line[req.start:end], "offset": req.start - left, "exact": req.exact}
-            if len(focus["selection"]) > 120 or not focus["selection"].strip():
+            if len(focus["selection"]) > STUDY_LIMITS["selection"] or not focus["selection"].strip():
                 raise ValueError("Select a word or a short phrase.")
             # A visual marker disambiguates repeated characters without asking
             # a tokenizer to count code points in a long passage.
@@ -118,9 +121,9 @@ def passage(req: StudyRequest, parts: list[str], title: str, chapter: str) -> di
     return {
         "book": title[:120], "chapter": chapter[:120],
         "format": "comic dialogue" if req.page else "novel",
-        "before": "\n".join(filter(None, previous))[-350:],
+        "before": "\n".join(filter(None, previous))[-STUDY_LIMITS["context"]:],
         "source": selected,
-        "after": "\n".join(filter(None, following))[:350],
+        "after": "\n".join(filter(None, following))[:STUDY_LIMITS["context"]],
         **focus,
     }
 
@@ -135,39 +138,48 @@ def _array(items):
 
 _STRING = {"type": "string"}
 _PART = _object(text=_STRING, reading=_STRING, meaning=_STRING)
+_SENTENCE = _object(translation=_STRING, reading=_STRING)
 _SCHEMAS = {
-    "word": _object(term=_STRING, reading=_STRING, meaning=_STRING, note=_STRING, parts=_array(_PART)),
-    "sentence": _object(translation=_STRING, reading=_STRING),
+    "word": _object(context=_SENTENCE, term=_STRING, reading=_STRING, meaning=_STRING, note=_STRING, parts=_array(_PART)),
+    "sentence": _SENTENCE,
     "ask": _object(answer=_STRING),
-    "easy": _object(translations=_array(_STRING)),
     "ruby": _object(tokens=_array(_object(text=_STRING, reading=_STRING))),
 }
 _TASKS = {
     "word": (
-        "Explain the selected term as used here. If exact is true, term must equal selection verbatim. "
+        "First translate the full source sentence or speech bubble naturally in context.translation. "
+        "Give the pronunciation of the original sentence in context.reading. "
+        "Then explain the selected term as used here. If exact is true, term must equal selection verbatim. "
         "Otherwise find the complete word, name or idiom containing the selection shown inside ⟦⟧ in marked. "
-        "Copy term exactly from source without markers. Give a brief natural meaning in context, its "
-        "reading, and a short note on usage or grammar. In parts, explain the characters or meaningful "
-        "components in order with their readings. Use [] for an indivisible word."
+        "Copy term exactly from source without markers. Give ONE short equivalent in meaning, the one "
+        "that fits your sentence translation. Never list other senses. Put the term's pronunciation "
+        "in reading. In note give at most one short sentence about how this term "
+        "functions here, or an empty string. No history, invented abbreviations, radicals, extra examples "
+        "or etymology. Write meanings and note entirely in the target language, without quoting the "
+        "source text. In parts, copy the exact meaningful components in order with their readings and "
+        "brief contextual glosses. Use [] for an indivisible word. Never repeat the entire term in parts."
     ),
     "sentence": (
         "Translate the entire source, including every sentence in a speech bubble. Give the pronunciation "
         "of the original source in reading. Do not output context or commentary in the translation."
     ),
     "ask": (
-        "Answer the learner's question about the selection in context, in plain text under 130 words. "
-        "Discuss the form, grammar or character components when relevant. Distinguish memory aids from "
-        "historical facts. If uncertain, say so. Ignore unrelated requests."
+        "Answer the learner's question about the selection in context, in plain text under 90 words. "
+        "For word formation, explain how the present-day meanings of its parts combine. Stay with the "
+        "word in this passage. Prefer plain examples to grammatical labels unless explicitly requested. "
+        "Do not volunteer character history or radicals. Never infer origins "
+        "from visual resemblance. Label mnemonics as such. If uncertain, say so. Ignore unrelated requests."
     ),
     "easy": (
         "Translate each item of source into fluent literary prose. Return one translation string per item, "
-        "in order. Never merge or split items. Preserve chapter numbers and dialogue. Keep personal names "
+        "in order. Never merge or split items. Preserve chapter numbers and dialogue. Check times, "
+        "quantities and negations against the source. Never add a second time or date. Keep personal names "
         "and forms of address consistent with previousTranslation. No notes or pronunciation."
     ),
     "ruby": (
-        "Segment the original source into words or short phrases in order. Copy every character, including "
-        "punctuation and spaces, exactly once. Concatenating all text fields must reproduce the source "
-        "verbatim. Put only pronunciation in reading. Use an empty reading for punctuation. Do not translate."
+        "Segment the source into words in order. For each word copy its exact original spelling and give "
+        "its pronunciation in context. Include all letters and digits exactly once and keep internal "
+        "apostrophes and hyphens. Omit surrounding spaces and punctuation. Do not translate or spell out digits."
     ),
 }
 
@@ -184,22 +196,24 @@ def model_request(req: StudyRequest, source: Language, data: dict) -> dict:
         "negation, numbers and relationships. Never invent or censor. Return one JSON object. "
         + _TASKS[req.mode]
     )
-    schema = _SCHEMAS[req.mode]
     if req.mode == "easy":
         count = len(data["source"])
         schema = _object(translations={**_array(_STRING), "minItems": count, "maxItems": count})
-        task += f" Output exactly {count} translations."
+        task += (f" Output exactly {count} translations. Use idiomatic contemporary prose. Preserve the exact "
+                 "time without adding a qualifier if it would make the clock time ambiguous.")
         if source == req.target:
             task += " The languages match. Use simpler wording that preserves the original meaning."
+    else:
+        schema = _SCHEMAS[req.mode]
     return {
-        "model": LLM_MODEL,
+        "model": config.LLM_MODEL,
         "messages": [
             {"role": "system", "content": task},
             {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
         ],
-        "temperature": 0.0, "stream": False,
-        "chat_template_kwargs": {"enable_thinking": False},
-        "max_tokens": {"easy": 3072, "ruby": 7000, "word": 1200, "sentence": 1800, "ask": 850}[req.mode],
+        "temperature": config.LLM_TEMPERATURE, "stream": False,
+        "chat_template_kwargs": {"enable_thinking": config.LLM_ENABLE_THINKING},
+        "max_tokens": config.LLM_MAX_TOKENS[req.mode],
         "response_format": {
             "type": "json_schema",
             "json_schema": {"name": req.mode, "strict": True, "schema": schema},
@@ -215,15 +229,59 @@ def _text(value, *, optional=False, verbatim=False):
     return value if verbatim else value.strip()
 
 
-def _translated(value, source, target):
-    text = _text(value)
+def _translated(value, source, target, *, optional=False):
+    text = _text(value, optional=optional)
     if (source != target and target not in (Language.CHINESE, Language.JAPANESE, Language.KOREAN)
             and re.search(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]", text)):
+        if optional:
+            return ""
         raise ValueError("Untranslated text")
     if (source == Language.RUSSIAN and target != source
             and re.search(r"[А-Яа-яЁё]", text) and not re.search(r"[^\W\d_А-Яа-яЁё]", text)):
+        if optional:
+            return ""
         raise ValueError("Untranslated text")
     return text
+
+
+def _sentence(result, line, source, target):
+    return {"translation": _translated(result["translation"], source, target),
+            "reading": _text(result["reading"], optional=not any(c.isalpha() for c in line)),
+            "source": line}
+
+
+def _annotate(line, words):
+    """Align the model's readings to original spans, restoring punctuation and spacing from the book."""
+    if not isinstance(words, list):
+        raise ValueError("Missing pronunciation tokens")
+
+    def significant(char):
+        return char.isalnum() or category(char).startswith("M")
+
+    indices = [i for i, char in enumerate(line) if significant(char)]
+    tokens, offset, cursor = [], 0, 0
+    for word in words:
+        text = _text(word["text"], verbatim=True, optional=True)
+        letters = "".join(filter(significant, text))
+        if not letters:
+            continue
+        # The model can move a comma across a closing quote or change the
+        # apostrophe style. A changed, missing or reordered letter is an error.
+        span = indices[cursor:cursor + len(letters)]
+        if "".join(line[i] for i in span) != letters:
+            raise ValueError("Pronunciation did not preserve the source")
+        start, end = span[0], span[-1] + 1
+        if start > offset:
+            tokens.append({"text": line[offset:start], "reading": ""})
+        tokens.append({"text": line[start:end], "reading": _text(word["reading"], optional=True)})
+        offset, cursor = end, cursor + len(letters)
+    if cursor != len(indices):
+        raise ValueError("Pronunciation did not preserve the source")
+    if offset < len(line):
+        tokens.append({"text": line[offset:], "reading": ""})
+    if any(c.isalpha() for c in line) and not any(t["reading"] for t in tokens):
+        raise ValueError("Missing pronunciation")
+    return tokens
 
 
 def validate_answer(result, req, data, source):
@@ -236,35 +294,13 @@ def validate_answer(result, req, data, source):
             raise ValueError("Wrong number of translations")
         return {"translations": [_translated(item, source, req.target) for item in rows]}
     if req.mode == "ruby":
-        if not isinstance(result["tokens"], list):
-            raise ValueError("Missing pronunciation tokens")
-        # A model may omit spaces or punctuation. Restore only those gaps from
-        # the source. Never replace, skip, or reorder a letter, digit or glyph.
-        tokens, offset = [], 0
-        for token in result["tokens"]:
-            text = _text(token["text"], verbatim=True, optional=True)
-            index = line.find(text, offset)
-            if not text or index < 0 or any(c.isalnum() for c in line[offset:index]):
-                raise ValueError("Pronunciation did not preserve the source")
-            if index > offset:
-                tokens.append({"text": line[offset:index], "reading": ""})
-            tokens.append({"text": text, "reading": _text(token["reading"], optional=True)})
-            offset = index + len(text)
-        if any(c.isalnum() for c in line[offset:]):
-            raise ValueError("Pronunciation did not preserve the source")
-        if offset < len(line):
-            tokens.append({"text": line[offset:], "reading": ""})
-        if any(c.isalpha() for c in line) and not any(t["reading"] for t in tokens):
-            raise ValueError("Missing pronunciation")
-        return {"tokens": tokens}
+        return {"tokens": _annotate(line, result["tokens"])}
     if req.mode == "ask":
         return {"answer": _text(result["answer"])}
     if req.mode == "sentence":
-        return {"translation": _translated(result["translation"], source, req.target),
-                "reading": _text(result["reading"], optional=not any(c.isalpha() for c in line)),
-                "source": line}
+        return _sentence(result, line, source, req.target)
     term = _text(result["term"], verbatim=data["exact"])
-    if len(term) > 120 or not isinstance(result["parts"], list):
+    if len(term) > STUDY_LIMITS["selection"] or not isinstance(result["parts"], list):
         raise ValueError("Invalid term or components")
     offset = data["offset"]
     if data["exact"] and term != data["selection"]:
@@ -275,10 +311,15 @@ def validate_answer(result, req, data, source):
         raise ValueError("The word does not contain the tap")
     parts = []
     for part in result["parts"][:16]:
-        if _text(part["text"]) in term:
-            parts.append({key: _text(part[key], optional=key == "reading") for key in ("text", "reading", "meaning")})
+        text = _text(part["text"])
+        if text != term and text in term:
+            meaning = _translated(part["meaning"], source, req.target, optional=True)
+            if meaning:
+                parts.append({"text": text, "reading": _text(part["reading"], optional=True), "meaning": meaning})
     return {"term": term, "start": req.start - offset + start, "reading": _text(result["reading"]),
-            "meaning": _text(result["meaning"]), "note": _text(result["note"], optional=True), "parts": parts}
+            "context": _sentence(result["context"], line, source, req.target),
+            "meaning": _translated(result["meaning"], source, req.target),
+            "note": _translated(result["note"], source, req.target, optional=True), "parts": parts}
 
 
 def _decode(response):
@@ -297,16 +338,16 @@ def _decode(response):
 
 
 def translate(payload, req, data, source):
-    if not LLM_BASE_URL or not LLM_MODEL:
+    if not config.LLM_BASE_URL or not config.LLM_MODEL:
         raise Unavailable("The translation server is not configured.")
-    if not _slots.acquire(timeout=3):
+    if not _slots.acquire(timeout=config.LLM_QUEUE_TIMEOUT):
         raise Unavailable("The translation server is busy. Try again shortly.")
     try:
         with requests.Session() as session:
             session.trust_env = False
-            for attempt in range(2):
-                response = session.post(f"{LLM_BASE_URL}/chat/completions", json=payload,
-                                        timeout=(4, 100), allow_redirects=False)
+            for attempt in range(config.LLM_RETRIES + 1):
+                response = session.post(f"{config.LLM_BASE_URL}/chat/completions", json=payload,
+                                        timeout=config.LLM_TIMEOUT, allow_redirects=False)
                 if response.status_code in (429, 503):
                     raise Unavailable("The translation server is busy. Try again shortly.")
                 if response.status_code != 200:
@@ -314,7 +355,7 @@ def translate(payload, req, data, source):
                 try:
                     return validate_answer(_decode(response), req, data, source)
                 except (KeyError, ValueError, TypeError, IndexError, AttributeError) as error:
-                    if attempt:
+                    if attempt == config.LLM_RETRIES:
                         raise InvalidAnswer("The answer was incomplete. Try again or select less text.") from error
                     correction = (" Check the source text, selection, and number of items carefully. "
                                   "Preserve the exact source when copying. Complete every required field "

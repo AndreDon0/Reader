@@ -5,7 +5,8 @@ Reader follows novel and comic releases and caches chapters on the server when o
 ## Reading tools
 
 - Set a default translation language under **Account**. The language menu in a chapter overrides it for that book in the current browser.
-- Tap a word to see its meaning, pronunciation, usage and components. Hold or Shift-click for a sentence. Select a phrase inside a paragraph and press Enter to study it. Adjust the edges with + and −, tap a component, listen at normal or slow speed, or ask about the passage. Playback uses voices available in the browser.
+- Tap a word to see its meaning, pronunciation, usage and components. Switch to **Sentence** or **Bubble** to see its context from the same model response. Hold or Shift-click to translate the sentence directly.
+- Select a phrase inside a paragraph and press Enter to study it. Adjust the edges with + and −, tap a component, listen at normal or slow speed, or ask about the passage. Playback uses voices available in the browser.
 - **Easy Read** translates the title and paragraphs in order. **Pīnyīn** or **Pronunciation** adds readings above the original words. Stop, retry or return to Original at any time. Reloading a finished mode restores that view. New chapters open in Original.
 - In comics, enable **Tap to translate** to scan nearby pages. Tap highlighted dialogue for a word or hold for the whole bubble. OCR runs on the Reader server. RapidOCR includes the main model and may fetch extra weights on the first Korean or Russian scan.
 - **Library → Import a book** accepts TXT or EPUB up to 32 MB. Choose the source language and, if needed, the TXT encoding. Reader stores text in spine order for EPUB and detects chapter headings in TXT. Imports are private to the account. Reopening identical bytes resumes the existing book. Removal deletes its text, progress and saved translations.
@@ -30,6 +31,8 @@ READER_SESSION_SECRET=replace-with-a-persistent-random-secret
 ```
 
 Generate the session secret once with `python3 -c 'import secrets; print(secrets.token_hex(48))'` and reuse it across restarts and workers. A sign-in lasts 30 days. Changing the password or secret invalidates previous cookies. With no secret, a random process key expires on restart. The legacy `POSTGRES_PASSWORD` variable is accepted. The default file root is `/srv/storage/reader/files` and covers default to its sibling `covers` directory. `VPN_SUBSCRIPTION_URL` is optional for source downloads. Model calls use the configured address directly.
+
+Keep the endpoint and model name in `.env`. Edit the timeout, concurrency, retry, temperature, thinking, token and passage limits directly in `config.py`. Restart FastAPI after changing either file.
 
 First check the target database. Run Alembic against the development database before starting FastAPI.
 

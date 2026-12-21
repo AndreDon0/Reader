@@ -81,7 +81,7 @@ function textTap(event, node) {
 
 // Give the model whole Latin or Cyrillic words as a starting point, including
 // apostrophes and hyphens. It decides names, compounds and unspaced boundaries.
-function expandTap(pick) {
+function expandTap(pick, limit) {
     if (!pick || pick.exact) return pick;
     const text = chars(pick.text);
     const letter = c => c && /[\p{Script=Latin}\p{Script=Cyrillic}\p{M}]/u.test(c);
@@ -91,7 +91,7 @@ function expandTap(pick) {
     if (!withinWord(start)) return pick;
     while (withinWord(start - 1)) start--;
     while (withinWord(end)) end++;
-    return end - start <= 120 ? {...pick, start, end} : pick;
+    return end - start <= limit ? {...pick, start, end} : pick;
 }
 
 function highlight(pick) {
@@ -140,6 +140,7 @@ function annotate(node, tokens) {
 }
 
 export function initStudy({config, article, blocks, pages, keepPlace, switchMode, showBars}) {
+    const limits = config.limits;
     const source = blocks.map(node => node.textContent);
     const target = $("#target");
     const targetKey = "reader:language:" + config.account + ":" + config.base;
@@ -154,7 +155,7 @@ export function initStudy({config, article, blocks, pages, keepPlace, switchMode
     const term = $("#term");
     const hint = $("#gesture-hint");
     const modes = document.querySelectorAll("[data-mode]");
-    let focus, lookup, lookupMode, previousAnswer, closeWatcher, mode = "original";
+    let focus, lookup, lookupMode, previousAnswer, closeWatcher, mode = "original", paired = {};
 
     function open() {
         if (sheet.hidden) keepPlace(() => {
@@ -188,7 +189,7 @@ export function initStudy({config, article, blocks, pages, keepPlace, switchMode
             if (pick) {
                 event.preventDefault();
                 getSelection().removeAllRanges();
-                study(pick, event.shiftKey || pick.end - pick.start > 120 ? "sentence" : "word");
+                study(pick, event.shiftKey || pick.end - pick.start > limits.selection ? "sentence" : "word");
                 sheet.focus({preventScroll: true});
             }
         }
@@ -209,7 +210,7 @@ export function initStudy({config, article, blocks, pages, keepPlace, switchMode
         for (const button of $("#adjust").querySelectorAll("button")) {
             const edge = button.dataset.edge;
             const next = focus[edge] + Number(button.dataset.step);
-            const tooLong = focus.end - focus.start >= 120 && (edge === "start" ? next < focus.start : next > focus.end);
+            const tooLong = focus.end - focus.start >= limits.selection && (edge === "start" ? next < focus.start : next > focus.end);
             button.disabled = tooLong || (edge === "start" ? next < 0 || next >= focus.end :
                 next <= focus.start || next > length(focus.text));
         }
@@ -246,8 +247,9 @@ export function initStudy({config, article, blocks, pages, keepPlace, switchMode
         }
     }
 
-    async function study(pick, action) {
+    async function study(pick, action, switchingTab = false) {
         if (!config.account) return login();
+        if (!switchingTab) paired = {};
         lookup?.abort();
         lookup = new AbortController();
         const {signal} = lookup;
@@ -268,7 +270,7 @@ export function initStudy({config, article, blocks, pages, keepPlace, switchMode
         updateTerm();
         state.textContent = sentence ? "Translating…" : "Looking up the word in context…";
         try {
-            const result = await post("/study", {...selection(), mode: action}, signal);
+            const result = paired[action] ?? await post("/study", {...selection(), mode: action}, signal);
             if (signal.aborted) return;
             if (sentence) {
                 term.textContent = result.source;
@@ -278,6 +280,9 @@ export function initStudy({config, article, blocks, pages, keepPlace, switchMode
                     highlight({...focus, start: left, end: left + length(result.source)});
                 }
             } else {
+                // The model disambiguates the word by translating its context
+                // first. The reader can switch between both without a new call.
+                paired = {word: result, sentence: result.context};
                 focus = {...focus, start: result.start, end: result.start + length(result.term)};
                 updateTerm();
             }
@@ -301,7 +306,7 @@ export function initStudy({config, article, blocks, pages, keepPlace, switchMode
         button.onclick = () => speech(term.textContent, config.language, Number(button.dataset.rate));
     }
     for (const button of document.querySelectorAll("[data-study]")) {
-        button.onclick = () => study({...focus, exact: button.dataset.study === "word" && focus.exact}, button.dataset.study);
+        button.onclick = () => study({...focus, exact: button.dataset.study === "word" && focus.exact}, button.dataset.study, true);
     }
     for (const button of document.querySelectorAll("[data-edge]")) {
         button.onclick = () => {
@@ -325,7 +330,7 @@ export function initStudy({config, article, blocks, pages, keepPlace, switchMode
         $(".sheet-body").scrollTop = $(".sheet-body").scrollHeight;
         try {
             const req = {...selection(), mode: "ask", question, previous_answer: previousAnswer};
-            if (req.end - req.start > 120) req.end = req.start + 1;
+            if (req.end - req.start > limits.selection) req.end = req.start + 1;
             const result = await post("/study", req, signal);
             if (signal.aborted) return;
             answer.textContent = result.answer;
@@ -349,14 +354,14 @@ export function initStudy({config, article, blocks, pages, keepPlace, switchMode
             const closest = row.centers.reduce((a, b) => !a || Math.abs(b[1] - point) < Math.abs(a[1] - point) ? b : a, null);
             const start = row.start + (closest?.[0] ?? Math.max(0, Math.min(length(row.text) - 1, Math.floor(point * length(row.text)))));
             const node = line.closest("figure");
-            return expandTap({node, text, page: +node.dataset.page, index: +line.dataset.bubble, start, end: start + 1});
+            return expandTap({node, text, page: +node.dataset.page, index: +line.dataset.bubble, start, end: start + 1}, limits.selection);
         }
         const node = event.target.closest("[data-block]");
         if (!node || !preferences.tap || mode === "easy") return;
         const range = textTap(event, node);
         if (!range) return;
         const index = +node.dataset.block;
-        return expandTap({node, text: source[index], index, ...range});
+        return expandTap({node, text: source[index], index, ...range}, limits.selection);
     }
     article.addEventListener("pointerdown", event => {
         clearTimeout(hold);
@@ -392,7 +397,7 @@ export function initStudy({config, article, blocks, pages, keepPlace, switchMode
         if (!pick) return;
         event.preventDefault();
         getSelection().removeAllRanges();
-        study(pick, event.shiftKey || event.detail === 0 || pick.end - pick.start > 120 ? "sentence" : "word");
+        study(pick, event.shiftKey || event.detail === 0 || pick.end - pick.start > limits.selection ? "sentence" : "word");
     });
 
     const status = $("#mode-status");
@@ -445,15 +450,15 @@ export function initStudy({config, article, blocks, pages, keepPlace, switchMode
             if (ready.has(i)) { step++; continue; }
             let count = 1, total = length(source[i]);
             if (mode === "easy") {
-                while (count < 10 && i + count < source.length && !ready.has(i + count)
-                        && total + length(source[i + count]) <= 1100) {
+                while (count < limits.batch_blocks && i + count < source.length && !ready.has(i + count)
+                        && total + length(source[i + count]) <= limits.batch_chars) {
                     total += length(source[i + count]);
                     count++;
                 }
             }
             message(label + " · " + ready.size + " / " + source.length);
             try {
-                const previous = mode === "easy" ? slice(ready.get(i - 1) || "", -350) : "";
+                const previous = mode === "easy" ? slice(ready.get(i - 1) || "", -limits.context) : "";
                 const data = await post("/study", {mode, target: target.value, index: i, count,
                                         previous_translation: previous}, signal);
                 if (signal.aborted) return;

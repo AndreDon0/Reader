@@ -8,6 +8,7 @@ import pytest
 import requests
 from pydantic import ValidationError
 
+import config
 from models import Language
 from utils import translation as mt
 from utils.ebooks import read_book
@@ -29,8 +30,11 @@ def test_limited_context_and_unicode_selection():
     assert len(data["before"]) <= 350 and data["before"].endswith("你好吗？")
     assert len(data["after"]) <= 350 and data["after"].startswith("明天再来！")
     value = {"term": "书店", "reading": "shūdiàn", "meaning": "книжный магазин",
+             "context": {"translation": "Он в книжном магазине.", "reading": "Jíxiáng zài shūdiàn."},
              "note": "", "parts": [{"text": "书", "reading": "shū", "meaning": "книга"}]}
-    assert mt.validate_answer(value, req, data, Language.CHINESE)["start"] == 7
+    result = mt.validate_answer(value, req, data, Language.CHINESE)
+    assert result["start"] == 7 and result["context"]["source"] == "𠮷祥在书店。"
+    assert result["context"]["translation"] == value["context"]["translation"]
     with pytest.raises(ValueError):
         mt.validate_answer({**value, "term": "在"}, req, data, Language.CHINESE)
     with pytest.raises(ValueError):
@@ -45,6 +49,21 @@ def test_repeated_characters_and_manual_selection():
         mt.validate_answer(answer, req, data, Language.CHINESE)
     selected = request("sentence", start=3, end=5, exact=True)
     assert mt.passage(selected, ["", "书店和书架"], "", "")["source"] == ["书架"]
+
+
+def test_word_gloss_keeps_the_sense_and_drops_bad_extras():
+    req = request()
+    data = mt.passage(req, ["", "书店"], "", "")
+    answer = dict(term="书店", reading="shūdiàn", meaning="книжный магазин", note="собираются一起去 пойти",
+                  context={"translation": "Книжный магазин.", "reading": "Shūdiàn."},
+                  parts=[dict(text="书店", reading="shūdiàn", meaning="магазин"),
+                         dict(text="书", reading="shū", meaning="книга")])
+    result = mt.validate_answer(answer, req, data, Language.CHINESE)
+    assert result["meaning"] == "книжный магазин"
+    assert result["parts"] == [answer["parts"][1]]
+    assert result["note"] == ""
+    with pytest.raises(ValueError):
+        mt.validate_answer({**answer, "meaning": "书店"}, req, data, Language.CHINESE)
 
 
 def test_sentences_and_whole_bubble():
@@ -109,6 +128,20 @@ def test_alignment_and_translation_guards():
         ), {"source": ["Привет!"]}, Language.RUSSIAN)
 
 
+def test_pronunciation_uses_original_punctuation_and_ranges():
+    line = "“It’s a ten-minute walk,” she said."
+    words = ["It's", " a", "ten-minute", "walk", "”", ",", "she", "said"]
+    tokens = [{"text": word, "reading": "x"} for word in words]
+    answer = mt.validate_answer({"tokens": tokens}, request("ruby"), {"source": [line]}, Language.ENGLISH)
+    assert "".join(item["text"] for item in answer["tokens"]) == line
+    assert [item["text"] for item in answer["tokens"] if item["reading"]] == [
+        "It’s", "a", "ten-minute", "walk", "she", "said"
+    ]
+    tokens[2]["text"] = "two-minute"
+    with pytest.raises(ValueError):
+        mt.validate_answer({"tokens": tokens}, request("ruby"), {"source": [line]}, Language.ENGLISH)
+
+
 @pytest.mark.parametrize("bad", ["\x00", "\ud800", 42, "  "])
 def test_invalid_answers_never_reach_the_cache(bad):
     with pytest.raises(ValueError):
@@ -116,15 +149,23 @@ def test_invalid_answers_never_reach_the_cache(bad):
 
 
 def test_corrective_retry_and_server_error(monkeypatch):
-    monkeypatch.setattr(mt, "LLM_BASE_URL", "http://model.test/v1")
+    monkeypatch.setattr(config, "LLM_BASE_URL", "http://model.test/v1")
+    monkeypatch.setattr(config, "LLM_MODEL", "test-model")
+    monkeypatch.setattr(config, "LLM_TIMEOUT", (2, 60))
+    monkeypatch.setattr(config, "LLM_TEMPERATURE", .1)
+    monkeypatch.setattr(config, "LLM_RETRIES", 1)
+    monkeypatch.setitem(config.LLM_MAX_TOKENS, "sentence", 456)
     req = request("sentence")
     data = mt.passage(req, ["", "你好！"], "", "")
     payload = mt.model_request(req, Language.CHINESE, data)
+    assert payload["model"] == "test-model" and payload["temperature"] == .1
+    assert payload["max_tokens"] == 456
     sent = []
     replies = ["{", '{"translation":"Привет!", "reading":"nǐ hǎo"}', 503, "{}", "{}"]
 
     def fake(session, url, **kwargs):
         assert not session.trust_env and not kwargs["allow_redirects"]
+        assert kwargs["timeout"] == (2, 60)
         assert url == "http://model.test/v1/chat/completions"
         sent.append(kwargs["json"])
         reply = replies.pop(0)
@@ -142,6 +183,11 @@ def test_corrective_retry_and_server_error(monkeypatch):
     with pytest.raises(mt.InvalidAnswer):
         mt.translate(payload, req, data, Language.CHINESE)
     assert len(sent) == 5
+    monkeypatch.setattr(config, "LLM_RETRIES", 0)
+    replies.append("{}")
+    with pytest.raises(mt.InvalidAnswer):
+        mt.translate(payload, req, data, Language.CHINESE)
+    assert len(sent) == 6
 
 
 def test_grouping_preserves_balloons_and_vertical_reading_order():
