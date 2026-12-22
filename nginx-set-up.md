@@ -8,64 +8,18 @@ This guide uses a Debian or Ubuntu server with Nginx on the host. Replace `reade
 
 - Point the DNS A record at the server. Add AAAA only if IPv6 works. Forward TCP 80 and 443 to Nginx if behind a router. Allow those ports and keep your existing SSH access. Keep PostgreSQL, port 8000 and any model server off the public internet.
 - Install [Docker Engine and the Compose plugin](https://docs.docker.com/engine/install/) with support for `docker compose up --wait`. Use Engine 28 or newer for [loopback port isolation](https://docs.docker.com/engine/network/port-publishing/).
-- Check out the repository and run the Compose commands from its root. Stop the old `reader_site.service` before switching over if it already listens on port 8000. Check for other public listeners with `sudo ss -lntp`.
-
-**Moving an existing installation.** `compose.site.yaml` creates a separate project with empty named volumes. It leaves the original `compose.yaml` database under `/srv` untouched. To keep your accounts and catalog, follow the restore instructions in step 2 **before** starting the web service. Keep the old data and a tested backup until you have verified the move.
+- Check for other public listeners with `sudo ss -lntp`. Keep Docker's ports 8000 and 60209 on loopback.
 
 ## 2. Start Reader
 
-Create secrets once. Run in a shell without exported database or Reader settings, since shell variables override the file. The command refuses to overwrite an existing file.
+Follow the [Docker setup in README.md](README.md#docker) to start the three services and create your account. Check the upstream on the Nginx host before enabling HTTPS.
 
 ```sh
-(umask 077; set -eC
-  {
-    printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 32)"
-    printf 'DATABASE_PASSWORD=%s\n' "$(openssl rand -hex 32)"
-    printf 'READER_SESSION_SECRET=%s\n' "$(openssl rand -hex 48)"
-  } > .env.site
-)
-```
-
-Keep a secure copy of `.env.site`. PostgreSQL initializes its passwords only on the first start. The web service uses the separate `reader` role. Changing the session secret signs everyone out. Optionally add `READER_LLM_BASE_URL` and `READER_LLM_MODEL` using an address reachable from the container. Source downloads use direct connections in this image, which does not include Xray.
-
-If `172.30.193.0/24` overlaps another network, set `READER_NETWORK_PREFIX` to an unused private prefix such as `172.29.194`. Compose sets the gateway and [Uvicorn's trusted proxy address](https://uvicorn.dev/settings/) together. Keep the web port bound to loopback.
-
-Define this helper again in each new shell.
-
-```sh
-reader_compose() {
-  docker compose --env-file .env.site -f compose.site.yaml "$@"
-}
-reader_compose config --quiet
-reader_compose build web
-reader_compose up -d --wait postgres
-```
-
-**Optional restore for an existing Reader server.** Stop writes on the old site and updater. Make a PostgreSQL custom-format dump with `pg_dump -Fc`. On the new server, restore it into the empty database before the first web start. Replace the three paths below. Copy the contents of the old chapter and cover directories with their relative paths intact.
-
-```sh
-reader_compose exec -T postgres pg_restore -U reader -d reader --no-owner --no-acl --exit-on-error < /path/to/reader.dump
-reader_compose run --rm --no-deps web mkdir -p /data/files /data/covers
-tar -C /path/to/old/files -cf - . | reader_compose run --rm -T --no-deps web tar -C /data/files -xf -
-tar -C /path/to/old/covers -cf - . | reader_compose run --rm -T --no-deps web tar -C /data/covers -xf -
-```
-
-Start the site. Reader runs Alembic before accepting requests. Only the web service publishes a host port.
-
-```sh
-reader_compose up -d --wait
-reader_compose ps
-reader_compose exec web alembic current
+docker compose ps
 curl -fsS -o /dev/null http://127.0.0.1:8000/login
 ```
 
-On an empty database, create your first account. Repeat for each person you invite. The command prompts for the password twice. Existing accounts can sign in as usual.
-
-```sh
-reader_compose exec web python create_user.py andrey
-```
-
-The catalog starts empty on a fresh install. To enable release polling, run `reader_compose --profile updates up -d --build --wait` and use the same profile when updating. Run only one updater for this database. For a full catalog import, see [Catalog downloads](README.md#catalog-downloads).
+Use `127.0.0.1:8000` for the upstream below. If you changed `READER_PORT`, update the port in each `proxy_pass` and the local check. Compose sets the Docker gateway and [Uvicorn's trusted proxy address](https://uvicorn.dev/settings/) together.
 
 ## 3. Get a certificate without serving Reader over HTTP
 
@@ -159,15 +113,13 @@ curl -sS -o /dev/null -w '%{http_code}\n' -X POST https://reader.example.com/reg
 
 Expect HTTP to redirect to HTTPS with 301. The HTTPS login page should return 200. Both the home page and the chapter link should redirect to `/login?next=…` with 303. The signed-out POST should return 401.
 
-Open the home page in a private browser window. Sign in, check that `reader_session` has Secure and HttpOnly in browser storage, then import a book. Sign out and reopen the book link to verify that the sign-in form appears. Verify from outside the host that ports 8000 and 5432 are unreachable.
+Open the home page in a private browser window. Sign in, check that `reader_session` has Secure and HttpOnly in browser storage, then import a book. Sign out and reopen the book link to verify that the sign-in form appears. Verify from outside the host that ports 8000, 60209 and 5432 are unreachable.
 
-For 502 errors, check `reader_compose logs --tail 100 web postgres`. If login returns 403, confirm the domain, HTTPS forwarding and Docker gateway. Back up the database, content volume and secrets before updates. Store backups outside the checkout with restricted access.
+For 502 errors, check `docker compose logs --tail 100 web postgres`. If login returns 403, confirm the domain, HTTPS forwarding and Docker gateway. Back up the database, content volume and secrets before updates. Store backups outside the checkout with restricted access.
 
 ```sh
-reader_compose exec -T postgres pg_dump -U reader -Fc reader > /path/to/backup/reader.dump
-reader_compose exec -T web tar -C /data -cf - . > /path/to/backup/content.tar
+docker compose exec -T postgres pg_dump -U reader -Fc reader > /path/to/backup/reader.dump
+docker compose exec -T web tar -C /data -cf - . > /path/to/backup/content.tar
 git pull --ff-only
-reader_compose up -d --build --wait
+docker compose up -d --build --wait
 ```
-
-Use `reader_compose --profile updates down` to stop the stack including any updater. Adding `-v` deletes the database and content volumes.

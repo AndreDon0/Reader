@@ -4,7 +4,38 @@ Reader follows novel and comic releases and caches chapters on the server when o
 
 Reader requires an account. Public registration is closed. Opening a page while signed out takes you to sign-in and returns you to the requested page after login. To add someone, run `uv run python create_user.py USERNAME` against the migrated database and enter the password at the prompts.
 
-For Docker and HTTPS, follow [nginx-set-up.md](nginx-set-up.md). The web deployment uses `compose.site.yaml` with its own PostgreSQL and content volumes. The original `compose.yaml` runs only PostgreSQL.
+## Docker
+
+Run from the repository root. One `compose.yaml` starts PostgreSQL, the website and the release updater. The web service runs Alembic after PostgreSQL is ready. The updater waits for the website and shares its downloaded files and covers.
+
+For a new installation, generate passwords once. If you already have a `.env`, keep it and add only the missing keys with independent random values. The command below refuses to overwrite an existing file.
+
+```sh
+(umask 077; set -eC
+  {
+    printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 32)"
+    printf 'DATABASE_PASSWORD=%s\n' "$(openssl rand -hex 32)"
+    printf 'READER_SESSION_SECRET=%s\n' "$(openssl rand -hex 48)"
+  } > .env
+)
+```
+
+`POSTGRES_PASSWORD` is for the database administrator. `DATABASE_PASSWORD` is for the application role created on first initialization. Keep these values across restarts. For translations, also set `READER_LLM_BASE_URL` and `READER_LLM_MODEL` to a service reachable from Docker. The image downloads directly and does not include Xray.
+
+**Storage.** A new Compose project starts with empty `database` and `content` volumes. It leaves the old `/srv/storage/reader/database` directory alone. To store new data on ZFS, set `READER_DB_PATH` and `READER_CONTENT_PATH` in `.env` to separate empty absolute directories before the first start. The content directory must be writable by UID 10001. The old database may contain accounts with access to the site, so use a fresh database for a private installation.
+
+If switching from the old deployment, stop its web and updater services and run `docker compose down` in the old project first to release its ports and network. Then run the following in the updated checkout.
+
+```sh
+docker compose up -d --build --wait
+docker compose exec web python create_user.py andrey
+```
+
+Choose your own username. The account command prompts for a password and only needs to run once per person. Open [Reader](http://127.0.0.1:8000/) and sign in. The updater polls new releases every five minutes. It does not import historical catalogs.
+
+The website listens on host loopback port 8000 and PostgreSQL on loopback port 60209. For HTTPS, see [nginx-set-up.md](nginx-set-up.md). If the Docker subnet conflicts with another network, set `READER_NETWORK_PREFIX` to an unused private prefix such as `172.29.194` before starting.
+
+Use `docker compose ps` to check the services, `docker compose logs -f web updater` to follow logs and `docker compose down` to stop them. Run `docker compose up -d --build --wait` after code changes. Avoid `down -v` unless you intend to delete the named volumes.
 
 ## Reading tools
 
@@ -70,9 +101,9 @@ Revision `9b16c27e38f0` records each book’s latest release in `book_release`. 
 
 PostgreSQL also holds the catalog, library, progress, private books and study results. Downloaded catalog chapters, covers and OCR model weights stay on disk. Source code and model tuning remain in Python. The browser keeps a local copy of reading progress, preferences and per-book translation language overrides.
 
-## Services
+## Alternative systemd deployment
 
-The existing Linux deployment runs from `/home/andredon/Reader` as `andredon`.
+Run only one web service and updater per database. The existing Linux deployment runs from `/home/andredon/Reader` as `andredon`.
 - reader_site.service — the web app: fastapi run main.py --host 0.0.0.0 --port 8000
 - reader_update_new.service — the release updater: update_new.py (spawns xray for the VPN pool)
 
