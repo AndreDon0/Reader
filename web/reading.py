@@ -394,12 +394,10 @@ def chapter_image(book_id: int, chapter_id: int, page: int):
         path = cached_file(chapter, chapter.book.id_site)
         staged = None if path else staged_page(chapter, chapter.book.id_site, page)
     data = image_data(path, page, staged)
-    return Response(data, media_type=IMAGE_TYPES[image_suffix(data)],
-                    headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"})
+    return Response(data, media_type=IMAGE_TYPES[image_suffix(data)], headers={"X-Content-Type-Options": "nosniff"})
 
 
 COVER_NAME = re.compile(r"\d+\.(?:jpg|jpeg|png|gif|webp|avif)")
-COVER_CACHE = {"Cache-Control": "public, max-age=86400"}
 
 
 @router.get("/covers/{book_id}")
@@ -414,7 +412,7 @@ def cover_image(book_id: int):
     if cover_path and COVER_NAME.fullmatch(cover_path):
         path = (COVERS_PATH / cover_path).resolve()
         if path.is_relative_to(COVERS_PATH.resolve()) and path.is_file() and path.stat().st_size:
-            return FileResponse(path, media_type=IMAGE_TYPES[path.suffix.lower()], headers=COVER_CACHE)
+            return FileResponse(path, media_type=IMAGE_TYPES[path.suffix.lower()])
     if not cover_url:
         raise HTTPException(404, "Cover unavailable")
 
@@ -440,4 +438,4 @@ def cover_image(book_id: int):
         book = session.get(Book, book_id)
         if book is not None:
             book.cover_path = relative
-    return Response(data, media_type=IMAGE_TYPES[suffix], headers=COVER_CACHE)
+    return Response(data, media_type=IMAGE_TYPES[suffix])

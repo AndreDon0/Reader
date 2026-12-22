@@ -92,6 +92,8 @@ def test_device_sessions_expire_and_revoke_independently(monkeypatch):
         login = session.get(ReaderSession, auth.token_hash(second.cookies[SESSION_COOKIE]))
         login.expires_at = datetime.now(UTC) - timedelta(seconds=5)
     assert second.get("/account", follow_redirects=False).status_code == 303
+    assert second.get("/catalog", follow_redirects=False).status_code == 303
+    assert second.post("/books/1/download", data={"enabled": "true"}).status_code == 401
 
 
 def test_password_change_invalidates_old_sessions_and_signed_cookies(monkeypatch):
@@ -148,6 +150,23 @@ def book(tmp_path):
         return novel.id_book, novel.chapters[0].id_chapter
 
 
+def test_sign_in_returns_to_requested_chapter(book):
+    client = TestClient(app)
+    target = f"/books/{book[0]}/chapters/{book[1]}?mode=original"
+    form = client.get(target)
+    assert form.url.path == "/login" and form.context["target"] == target
+    credentials = {"username": "demo-" + token_hex(6), "password": "test-password"}
+    create_user(**credentials)
+    page = client.post("/login", data={**credentials, "next": form.context["target"]})
+    assert str(page.url) == "http://testserver" + target
+    assert "明天去书店吧" in page.text
+    assert page.headers["cache-control"] == "no-store"
+    assert client.get("/register").status_code == 404
+    assert client.post("/register").status_code == 405
+    client.post("/logout")
+    assert client.get(target).url.path == "/login"
+
+
 def test_latest_release_tracks_changes_and_deletes(book):
     book_id, chapter_id = book
     with SessionLocal.begin() as session:
@@ -195,6 +214,7 @@ def test_chrome_icon_includes_common_sizes():
     assert icon.headers["content-type"] == "image/x-icon"
     with Image.open(BytesIO(icon.content)) as image:
         assert image.ico.sizes() == {(16, 16), (32, 32), (48, 48)}
+    client = account()
     for path in ("/", "/settings"):
         page = client.get(path).text
         assert 'href="/favicon.ico"' in page and 'href="/static/reader.svg"' in page
@@ -218,7 +238,7 @@ def test_chapter_progress_is_per_mode_and_ignores_stale_beacons(book):
     assert config["position"] == .4
     assert client.post(base + "/progress", data={"stopped_at": 1.01}).status_code == 422
     assert client.post(base + "/progress", data={"stopped_at": .5, "mode": "bogus"}).status_code == 422
-    assert TestClient(app).get(base).context["config"]["positions"] == {}
+    assert account().get(base).context["config"]["positions"] == {}
     assert client.get("/").context["resume"].href == base
 
 

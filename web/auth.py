@@ -32,7 +32,15 @@ def token_hash(token):
     return digest(SESSION_SECRET.encode(), token.encode(), "sha256").hex()
 
 
+def session_reader(request):
+    with SessionLocal() as session:
+        return profile(request, session)
+
+
 def profile(request, session, *, lock=False):
+    # Account changes still need a fresh row locked in the handler's transaction.
+    if not lock and hasattr(request.state, "reader"):
+        return request.state.reader
     cookie = request.cookies.get(SESSION_COOKIE, "")
     if re.fullmatch("[0-9a-f]{64}", cookie):
         query = select(User).join(ReaderSession).where(

@@ -491,6 +491,9 @@
   .justify-between {
     justify-content: space-between;
   }
+  .justify-center {
+    justify-content: center;
+  }
   .justify-end {
     justify-content: flex-end;
   }
@@ -717,6 +720,9 @@
   }
   .pt-7 {
     padding-top: calc(var(--spacing) * 7);
+  }
+  .pt-12 {
+    padding-top: calc(var(--spacing) * 12);
   }
   .pb-16 {
     padding-bottom: calc(var(--spacing) * 16);
@@ -950,9 +956,6 @@
     }
   }
   @media (width >= 40rem) {
-    .sm\:mt-5 {
-      margin-top: calc(var(--spacing) * 5);
-    }
     .sm\:ml-44 {
       margin-left: calc(var(--spacing) * 44);
     }
@@ -1006,6 +1009,9 @@
     }
     .sm\:py-6 {
       padding-block: calc(var(--spacing) * 6);
+    }
+    .sm\:pt-24 {
+      padding-top: calc(var(--spacing) * 24);
     }
     .sm\:text-sm {
       font-size: var(--text-sm);

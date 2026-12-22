@@ -2,7 +2,7 @@
 
 Reader follows novel and comic releases and caches chapters on the server when opened. Sign in to resume reading across devices, import personal books, or use the language tools. The catalog and imports support Chinese, English, Russian, Japanese, Korean, French, German and Spanish.
 
-Public registration is closed. Existing accounts can sign in. To add someone, run `uv run python create_user.py USERNAME` against the migrated database and enter the password at the prompts. Guests can still read catalog chapters.
+Reader requires an account. Public registration is closed. Opening a page while signed out takes you to sign-in and returns you to the requested page after login. To add someone, run `uv run python create_user.py USERNAME` against the migrated database and enter the password at the prompts.
 
 For Docker and HTTPS, follow [nginx-set-up.md](nginx-set-up.md). The web deployment uses `compose.site.yaml` with its own PostgreSQL and content volumes. The original `compose.yaml` runs only PostgreSQL.
 
@@ -14,7 +14,7 @@ For Docker and HTTPS, follow [nginx-set-up.md](nginx-set-up.md). The web deploym
 - **Easy Read** translates the title and paragraphs in order. **Pīnyīn** or **Pronunciation** adds readings above the original words. Stop, retry or return to Original at any time. Reloading a finished mode restores that view. New chapters open in Original.
 - In comics, enable **Tap to translate** to scan nearby pages. Tap highlighted dialogue for a word or hold for the whole bubble. OCR runs on the Reader server. RapidOCR includes the main model and may fetch extra weights on the first Korean or Russian scan.
 - **Library → Import a book** accepts TXT or EPUB up to 32 MB. Choose the source language and, if needed, the TXT encoding. Reader stores text in spine order for EPUB and detects chapter headings in TXT. Imports are private to the account. Reopening identical bytes resumes the existing book. Removal deletes its text, progress and saved translations.
-- **Aa** adjusts the typeface, size, spacing, width, colors and tap behavior. Signed-in readers share these settings across devices. Guest settings stay in the browser.
+- **Aa** adjusts the typeface, size, spacing, width, colors and tap behavior. These settings sync across devices.
 - Tap the percentage or page count in the bottom bar to jump within a chapter. Enter a percentage for a novel or a page number for a comic, or drag the slider. The browser remembers the paragraph or page and the offset within it. Signed-in readers also sync that position to PostgreSQL for each mode and Easy Read language. A comic preview keeps your place locally until the completed chapter opens.
 
 ## Downloads
@@ -68,7 +68,7 @@ In another terminal, run `uv run python create_user.py demo` once. Open [Reader]
 
 Revision `9b16c27e38f0` records each book’s latest release in `book_release`. PostgreSQL statement triggers refresh affected titles as chapters change, including bulk updates and deletes. The home page reads 12 releases at a time. Revision `5ea8d0b32bf1` adds device sessions and account reading preferences. Both revisions are required. On a disposable database only, run `uv run alembic downgrade 9b16c27e38f0`, then repeat `upgrade head` and `check` to test the latest migration. Downgrading deletes the saved sessions and preferences.
 
-PostgreSQL also holds the catalog, library, progress, private books and study results. Downloaded catalog chapters, covers and OCR model weights stay on disk. Source code and model tuning remain in Python. The browser keeps a local copy of reading progress, guest preferences and per-book translation language overrides.
+PostgreSQL also holds the catalog, library, progress, private books and study results. Downloaded catalog chapters, covers and OCR model weights stay on disk. Source code and model tuning remain in Python. The browser keeps a local copy of reading progress, preferences and per-book translation language overrides.
 
 ## Services
 

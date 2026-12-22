@@ -2,7 +2,7 @@
 
 This guide uses a Debian or Ubuntu server with Nginx on the host. Replace `reader.example.com` everywhere with your domain. Nginx handles HTTPS. Docker runs Reader and PostgreSQL on a dedicated network.
 
-**Decide who can read the catalog before going live.** Registration is closed. Guests can still browse books and open chapters, which can trigger downloads. For a private site, enable the optional Nginx password gate below before loading the HTTPS configuration.
+**Reader requires sign-in.** Public registration is closed. Only the login form, its stylesheet and icons are public. Reader checks the session before serving the catalog, search results, covers or chapters, and before starting downloads. No separate Nginx password is needed.
 
 ## 1. Prepare the host
 
@@ -56,7 +56,7 @@ Start the site. Reader runs Alembic before accepting requests. Only the web serv
 reader_compose up -d --wait
 reader_compose ps
 reader_compose exec web alembic current
-curl -fsS -o /dev/null http://127.0.0.1:8000/
+curl -fsS -o /dev/null http://127.0.0.1:8000/login
 ```
 
 On an empty database, create your first account. Repeat for each person you invite. The command prompts for the password twice. Existing accounts can sign in as usual.
@@ -120,10 +120,6 @@ server {
     add_header X-Frame-Options DENY always;
     add_header Referrer-Policy same-origin always;
 
-    # Optional private site gate
-    # auth_basic "Reader";
-    # auth_basic_user_file /etc/nginx/reader.htpasswd;
-
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-For $remote_addr;
@@ -148,15 +144,6 @@ server {
 }
 ```
 
-**Optional private site gate.** Uncomment both `auth_basic` lines above and create a separate Nginx password. Everyone must pass this gate before reaching Reader. Use `-c` only for the first entry because it replaces the file.
-
-```sh
-sudo apt install apache2-utils
-sudo htpasswd -cB /etc/nginx/reader.htpasswd andrey
-sudo chown root:www-data /etc/nginx/reader.htpasswd
-sudo chmod 640 /etc/nginx/reader.htpasswd
-```
-
 ## 5. Verify and maintain
 
 ```sh
@@ -165,11 +152,14 @@ sudo systemctl enable --now certbot.timer
 sudo certbot renew --dry-run
 curl -I http://reader.example.com/login
 curl -sS -o /dev/null -w '%{http_code}\n' https://reader.example.com/login
-curl -sS -o /dev/null -w '%{http_code}\n' https://reader.example.com/register
+curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n' https://reader.example.com/
+curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n' https://reader.example.com/books/1/chapters/1
 curl -sS -o /dev/null -w '%{http_code}\n' -X POST https://reader.example.com/register
 ```
 
-Expect a 301 redirect, then 200, 404 and 405 or 404. With the private gate enabled, HTTPS requests return 401 until you add `-u andrey` to curl. Sign in over HTTPS, check that `reader_session` has Secure and HttpOnly in browser storage, then import a book. Verify from outside the host that ports 8000 and 5432 are unreachable.
+Expect HTTP to redirect to HTTPS with 301. The HTTPS login page should return 200. Both the home page and the chapter link should redirect to `/login?next=…` with 303. The signed-out POST should return 401.
+
+Open the home page in a private browser window. Sign in, check that `reader_session` has Secure and HttpOnly in browser storage, then import a book. Sign out and reopen the book link to verify that the sign-in form appears. Verify from outside the host that ports 8000 and 5432 are unreachable.
 
 For 502 errors, check `reader_compose logs --tail 100 web postgres`. If login returns 403, confirm the domain, HTTPS forwarding and Docker gateway. Back up the database, content volume and secrets before updates. Store backups outside the checkout with restricted access.
 

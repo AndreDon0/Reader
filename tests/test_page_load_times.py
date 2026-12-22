@@ -84,18 +84,8 @@ def load(client, path: str, part: str):
 
 @pytest.fixture(scope="module")
 def client():
-    """Signed-out client, warmed once so timings measure the steady state."""
-    client = TestClient(app)
-    book_id, _ = probe_book()
-    for path in ("/", "/catalog", "/search?q=a", "/login", f"/books/{book_id}"):
-        client.get(path)
-    return client
-
-
-@pytest.fixture(scope="module")
-def signed_client():
     """Signed-in client on a throwaway account, removed after the run."""
-    client = TestClient(app)
+    client = TestClient(app, follow_redirects=False)
     username = f"loadtest-{token_hex(6)}"
     password = f"load-test-{token_hex(10)}"
     book_id, chapter_id = probe_book()
@@ -108,7 +98,7 @@ def signed_client():
             if chapter_id is not None:
                 session.add(ReadChapter(id_user=user_id, id_chapter=chapter_id,
                                         read_at=datetime.now(TZ) - timedelta(hours=1)))
-        for path in ("/", "/history", "/library", "/account"):
+        for path in ("/", "/history", "/library", "/account", "/catalog", "/search?q=a", f"/books/{book_id}"):
             client.get(path)
         yield client
     finally:
@@ -120,12 +110,16 @@ def signed_client():
                 session.delete(user)
 
 
-def test_anonymous_pages(client):
+def test_sign_in_page():
+    client = TestClient(app, follow_redirects=False)
+    client.get("/login")
+    load(client, "/login", "login")
+
+
+def test_catalog_pages(client):
     book_id, _ = probe_book()
-    load(client, "/", "main")
     load(client, "/catalog", "catalog")
     load(client, "/search?q=a", "search")
-    load(client, "/login", "login")
     load(client, f"/books/{book_id}", "book")
 
 
@@ -137,11 +131,11 @@ def test_chapter_page(client):
     load(client, f"/books/{book_id}/chapters/{chapter_id}", "chapter")
 
 
-def test_signed_in_pages(signed_client):
-    load(signed_client, "/", "main(auth)")
-    history = load(signed_client, "/history", "history")
+def test_signed_in_pages(client):
+    load(client, "/", "main(auth)")
+    history = load(client, "/history", "history")
     assert "activity-heading" in history.text, "/history did not render signed in"
-    library = load(signed_client, "/library", "library")
+    library = load(client, "/library", "library")
     assert "My Library" in library.text, "/library did not render signed in"
-    account = load(signed_client, "/account", "account")
+    account = load(client, "/account", "account")
     assert "account-name" in account.text, "/account did not render signed in"
