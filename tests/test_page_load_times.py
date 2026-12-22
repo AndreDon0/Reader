@@ -6,12 +6,9 @@ steady state (compiled templates, warm connection pool), not first-hit costs.
 The wall time is recorded and printed as a table after the run; every page
 must answer in under MAX_PAGE_SECONDS.
 
-History, library and account need a session: a throwaway account is
-registered through the app's own /register flow, seeded with one followed
-book and one read chapter so the pages render with real rows, and removed
-after the run. The chapter page is probed only when a chapter is already
-cached — an uncached chapter downloads inline and would measure the source
-site, not the app.
+For history, library and account, create a temporary user locally, sign in
+through /login and seed one followed book and one read chapter. Remove the
+account after the run. Only probe cached chapters to exclude download time.
 """
 
 import time
@@ -23,6 +20,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 
 from conftest import record_timing
+from create_user import create_user
 from database import SessionLocal
 from main import app
 from models import Book, Chapter, Followed, FollowedStatus, ReadChapter, User
@@ -89,7 +87,7 @@ def client():
     """Signed-out client, warmed once so timings measure the steady state."""
     client = TestClient(app)
     book_id, _ = probe_book()
-    for path in ("/", "/catalog", "/search?q=a", "/login", "/register", f"/books/{book_id}"):
+    for path in ("/", "/catalog", "/search?q=a", "/login", f"/books/{book_id}"):
         client.get(path)
     return client
 
@@ -100,26 +98,22 @@ def signed_client():
     client = TestClient(app)
     username = f"loadtest-{token_hex(6)}"
     password = f"load-test-{token_hex(10)}"
-    registered = client.post("/register", data={
-        "username": username, "password": password,
-        "confirm_password": password, "next": "/account",
-    })
-    assert registered.status_code == 200, "could not register the throwaway account"
-
     book_id, chapter_id = probe_book()
-    with SessionLocal.begin() as session:
-        user = session.scalar(select(User).where(User.username == username))
-        session.add(Followed(id_user=user.id_user, id_book=book_id, status=FollowedStatus.READING))
-        if chapter_id is not None:
-            session.add(ReadChapter(id_user=user.id_user, id_chapter=chapter_id,
-                                    read_at=datetime.now(TZ) - timedelta(hours=1)))
+    user_id = create_user(username, password)
     try:
+        login = client.post("/login", data={"username": username, "password": password}, follow_redirects=False)
+        assert login.status_code == 303
+        with SessionLocal.begin() as session:
+            session.add(Followed(id_user=user_id, id_book=book_id, status=FollowedStatus.READING))
+            if chapter_id is not None:
+                session.add(ReadChapter(id_user=user_id, id_chapter=chapter_id,
+                                        read_at=datetime.now(TZ) - timedelta(hours=1)))
         for path in ("/", "/history", "/library", "/account"):
             client.get(path)
         yield client
     finally:
         with SessionLocal.begin() as session:
-            user = session.scalar(select(User).where(User.username == username))
+            user = session.get(User, user_id)
             if user is not None:
                 session.execute(delete(ReadChapter).where(ReadChapter.id_user == user.id_user))
                 session.execute(delete(Followed).where(Followed.id_user == user.id_user))
@@ -132,7 +126,6 @@ def test_anonymous_pages(client):
     load(client, "/catalog", "catalog")
     load(client, "/search?q=a", "search")
     load(client, "/login", "login")
-    load(client, "/register", "register")
     load(client, f"/books/{book_id}", "book")
 
 

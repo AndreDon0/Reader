@@ -9,12 +9,11 @@ from uuid import UUID
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy import delete, func, select
-from sqlalchemy.dialects.postgresql import insert
 
 from config import SESSION_SECRET
 from database import SessionLocal
 from models import ReaderSession, User
-from utils.password import hash_password, verify_password
+from utils.password import verify_password
 from web.views import render
 
 router = APIRouter()
@@ -96,47 +95,26 @@ def account_target(target):
 
 
 def auth_page(request, target, **context):
-    registering = request.url.path == "/register"
-    return render(request, "auth", registering=registering, target=account_target(target), **context)
+    return render(request, "auth", target=account_target(target), **context)
 
 
 @router.get("/login")
-@router.get("/register")
 def auth(request: Request, next: str = "/account", deleted: bool = False):
     return auth_page(request, next, notice="Account deleted." if deleted else None)
 
 
 @router.post("/login")
-@router.post("/register")
 def authenticate(request: Request, username: str = Form(""), password: str = Form(""),
-                 confirm_password: str = Form(""), next: str = Form("/account")):
+                 next: str = Form("/account")):
     username = username.strip()
     if not same_origin(request):
         return auth_page(request, next, status_code=403, error="This request was rejected.")
-    if request.url.path == "/login":
-        if 0 < len(username) <= 50 and 0 < len(password) <= 256:
-            with SessionLocal.begin() as session:
-                user = session.scalar(select(User).where(User.username == username).with_for_update())
-                if user and verify_password(user.password_hash, password):
-                    return signed_in(request, session, user, account_target(next))
-        return auth_page(request, next, status_code=401, error="The username or password is incorrect.", username=username)
-
-    if not 3 <= len(username) <= 50 or not 8 <= len(password) <= 256:
-        return auth_page(request, next, status_code=400, username=username,
-                         error="Use 3–50 characters for your username and 8–256 for your password.")
-    if password != confirm_password:
-        return auth_page(request, next, status_code=400, error="The passwords must match.", username=username)
-    password_hash = hash_password(password)
-    if not password_hash:
-        return auth_page(request, next, status_code=503, error="The account could not be created. Try again.", username=username)
-    with SessionLocal.begin() as session:
-        user = session.scalar(
-            insert(User).values(username=username, password_hash=password_hash)
-            .on_conflict_do_nothing(index_elements=[User.username]).returning(User)
-        )
-        if not user:
-            return auth_page(request, next, status_code=409, error="That username is already in use.", username=username)
-        return signed_in(request, session, user, account_target(next))
+    if 0 < len(username) <= 50 and 0 < len(password) <= 256:
+        with SessionLocal.begin() as session:
+            user = session.scalar(select(User).where(User.username == username).with_for_update())
+            if user and verify_password(user.password_hash, password):
+                return signed_in(request, session, user, account_target(next))
+    return auth_page(request, next, status_code=401, error="The username or password is incorrect.", username=username)
 
 
 @router.post("/logout")

@@ -13,6 +13,7 @@ node_modules
 
 # Credentials
 .env
+.env.site
 
 # Local folders and projects
 logs/

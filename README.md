@@ -2,6 +2,10 @@
 
 Reader follows novel and comic releases and caches chapters on the server when opened. Sign in to resume reading across devices, import personal books, or use the language tools. The catalog and imports support Chinese, English, Russian, Japanese, Korean, French, German and Spanish.
 
+Public registration is closed. Existing accounts can sign in. To add someone, run `uv run python create_user.py USERNAME` against the migrated database and enter the password at the prompts. Guests can still read catalog chapters.
+
+For Docker and HTTPS, follow [nginx-set-up.md](nginx-set-up.md). The web deployment uses `compose.site.yaml` with its own PostgreSQL and content volumes. The original `compose.yaml` runs only PostgreSQL.
+
 ## Reading tools
 
 - Set a default translation language under **Account**. The language menu in a chapter overrides it for that book in the current browser.
@@ -60,7 +64,7 @@ npm test
 uv run fastapi dev main.py --host 127.0.0.1 --port 8000
 ```
 
-Open [Reader](http://127.0.0.1:8000), register a development account and import a short TXT. Try a word, a sentence, a follow-up question and Easy Read. Scroll, reload and verify the same paragraph returns. Jump to a comic page, reload and try a highlighted bubble. Change the type size, restart FastAPI and check the same account and settings are still active. Rebuild `static/css/style.css` with `npm run css` after template, script or style changes, or leave `npm run css:watch` running.
+In another terminal, run `uv run python create_user.py demo` once. Open [Reader](http://127.0.0.1:8000/login), sign in and import a short TXT. Try a word, a sentence, a follow-up question and Easy Read. Scroll, reload and verify the same paragraph returns. Jump to a comic page, reload and try a highlighted bubble. Change the type size, restart FastAPI and check the same account and settings are still active. Rebuild `static/css/style.css` with `npm run css` after template, script or style changes, or leave `npm run css:watch` running.
 
 Revision `9b16c27e38f0` records each book’s latest release in `book_release`. PostgreSQL statement triggers refresh affected titles as chapters change, including bulk updates and deletes. The home page reads 12 releases at a time. Revision `5ea8d0b32bf1` adds device sessions and account reading preferences. Both revisions are required. On a disposable database only, run `uv run alembic downgrade 9b16c27e38f0`, then repeat `upgrade head` and `check` to test the latest migration. Downgrading deletes the saved sessions and preferences.
 

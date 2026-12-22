@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw, ImageFont
 from sqlalchemy import select
 
 import config
+from create_user import create_user
 from database import SessionLocal, engine
 from main import app
 from models import (
@@ -48,13 +49,25 @@ def sandbox(tmp_path, monkeypatch):
 
 def account():
     client = TestClient(app)
-    created = client.post("/register", data={
-        "username": "demo-" + token_hex(6), "password": "test-password", "confirm_password": "test-password",
-    }, follow_redirects=False)
-    assert created.status_code == 303
-    assert "Max-Age=2592000" in created.headers["set-cookie"]
+    credentials = {"username": "demo-" + token_hex(6), "password": "test-password"}
+    create_user(**credentials)
+    login = client.post("/login", data=credentials, follow_redirects=False)
+    assert login.status_code == 303
+    assert "Max-Age=2592000" in login.headers["set-cookie"]
     assert client.cookies.get(SESSION_COOKIE)
     return client
+
+
+def test_provisioning_does_not_replace_an_existing_password():
+    username = "demo-" + token_hex(6)
+    create_user(username, "original-password")
+    with pytest.raises(ValueError, match="already in use"):
+        create_user(username, "replacement-password")
+    client = TestClient(app, base_url="https://reader.example.com")
+    login = client.post("/login", data={"username": username, "password": "original-password"},
+                        headers={"Origin": "https://reader.example.com"}, follow_redirects=False)
+    assert login.status_code == 303
+    assert "Secure" in login.headers["set-cookie"]
 
 
 def test_device_sessions_expire_and_revoke_independently(monkeypatch):
